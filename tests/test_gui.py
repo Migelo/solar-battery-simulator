@@ -37,7 +37,15 @@ class TestMakeTransmissionCosts:
 class TestMakeMonthlyPowerFees:
     def test_returns_correct_keys(self):
         result = make_monthly_power_fees(1, 2, 3, 4, 5)
-        assert set(result.keys()) == {"block1", "block2", "block3", "block4", "block5"}
+        assert set(result.keys()) == {
+            "block1",
+            "block2",
+            "block3",
+            "block4",
+            "block5",
+            "block1_jan_feb",
+            "block1_nov_dec",
+        }
 
     def test_returns_correct_values(self):
         result = make_monthly_power_fees(3.76, 1.05, 0.13, 0.0, 0.0)

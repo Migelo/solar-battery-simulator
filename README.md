@@ -9,7 +9,7 @@ A Python tool for simulating and optimizing solar photovoltaic (PV) systems with
 - **Multi-scenario batch analysis** - Test hundreds of solar/battery/inverter combinations
 - **Economic analysis** - ROI, NPV, payback periods with time-of-use pricing
 - **Heating load modeling** - Simulate adding heat pump load to existing consumption
-- **Slovenian tariff support** - 5-block network tariffs per user group from `cenikOmreznin.csv` (bundled in the package; a copy in `data/` overrides it) (or entered manually), OVE-SPTE fees, seasonal pricing
+- **Slovenian tariff support** - 5-block network tariffs per user group from `cenikOmreznin.csv` (bundled in the package; a copy in `data/` overrides it) (or entered manually), OVE-SPTE fees, seasonal pricing ([details](#network-charges-2027))
 
 ## Windows: download and double-click
 
@@ -82,18 +82,54 @@ A full-year profile: one row per 15 minutes starting **1 January 00:00 in CET st
 
 **consumption.csv** - Electricity consumption
 ```csv
-Time,Energy (kWh),Power (kW),Transmission fee block,
-1. 1. 2024 00:15:00,0.45,1.8,4,
-1. 1. 2024 00:30:00,0.52,2.1,4,
+Time,Energy (kWh),Power (kW)
+1. 1. 2024 00:15:00,0.45,1.8
+1. 1. 2024 00:30:00,0.52,2.1
 ```
 
-The consumption file can also be the **smart-meter 15-minute export** from the distribution portal, as downloaded (CSV or XLSX). It is detected by its header; `Časovna značka`, `Energija A+` (kWh), `P+ Prejeta delovna moč` (kW, optional) and `Blok` are used and other columns are ignored:
+The consumption file can also be the **smart-meter 15-minute export** from the distribution portal, as downloaded (CSV or XLSX). It is detected by its header; `Časovna značka`, `Energija A+` (kWh), and `P+ Prejeta delovna moč` (kW, optional) are used and other columns (including `Blok`) are ignored:
 ```csv
 Merilno mesto,GSRN MM,Časovna značka,Leto,Mesec,Energija A+,Energija A-,...,P+ Prejeta delovna moč,...,Blok,...
 7-000000,000000000000000000,2025-01-01T00:15,2025,1,0.1130,0.0000,...,0.4520,...,4,...
 ```
 
-CSV files may be comma-, semicolon- or tab-separated (semicolon files use decimal commas) and UTF-8 or Windows-1250 encoded. Missing values, unparseable timestamps or blocks outside 1–5 stop the run with an error naming the column and row.
+CSV files may be comma-, semicolon- or tab-separated (semicolon files use decimal commas) and UTF-8 or Windows-1250 encoded. Missing values or unparseable timestamps stop the run with an error naming the column and row.
+
+### Network charges (2027)
+
+The defaults are the Slovenian network charges (omrežnina) for 2027, excluding VAT:
+[AGEN-RS tariff sheet](https://www.agen-rs.si/documents/10926/32579/Tarifne+postavke+omre%C5%BEnine+za+leto+2027/ada22691-c550-4c47-9f34-4ea1c1032773),
+user group 0 (households) unless `--tariff-group` says otherwise.
+
+**Time blocks** are computed from the timestamps (the local time each 15-minute interval starts),
+with the [schedule in force from 1 January 2027](https://www.agen-rs.si/documents/10926/554036/Sprejeti%20akt_20251006),
+whatever year the data is from. The high season is November–February; work-free days are
+weekends and Slovenian public holidays. A block column in the consumption file is ignored.
+
+| Hours | High season, workday | High season, work-free | Low season, workday | Low season, work-free |
+|---|---|---|---|---|
+| 06–12, 17–20 | 1 | 3 | 3 | 4 |
+| 12–17 | 2 | 4 | 4 | 5 |
+| 20–22 | 2 | 3 | 3 | 4 |
+| 22–06 | 3 | 4 | 5 | 5 |
+
+**Power charge**: the highest simulated 15-minute power of each block (never lower than that of
+the block before it), times the rate, for the months the block occurs: blocks 1 and 2 four
+months, 3 and 4 twelve, 5 eight. Block 1 is billed at its reduced 2027 rates (January–February
+and November–December). Agreed-power billing, excess-power charges and VAT are not modelled,
+and neither is the 2027 rule that drops the 06:00–07:00 peaks of winter 2025/26 from the
+block 1 agreed power.
+
+**Tariff file**: `cenikOmreznin.csv` has one row per user group and block. The two
+`januar-februar` / `november-december` columns are optional and filled for block 1 only; a file
+without them applies the block's one power rate all season. In manual mode,
+`--power-fee-block1` covers the whole high season unless `--power-fee-block1-jan-feb` /
+`--power-fee-block1-nov-dec` are given.
+
+**OVE-SPTE contribution**: charged per kW by default, as `(4 × block 1 power + 8 × block 2
+power) × --ove-spte-fee`. `--ove-spte-per-kwh` (GUI switch, off by default) instead charges
+every kWh taken from the grid at `--ove-spte-kwh-fee` (0.0037 €/kWh). This follows a **draft**
+2027 decree that has **not been adopted**.
 
 ### Export prices (optional)
 
@@ -153,6 +189,9 @@ uv run solar-sim --solar-power 400 --battery-capacity 250 --out-dir /tmp/smoke-o
 | `--export-price-file` | – | Market export prices (HUPX download or `timestamp,price`) |
 | `--export-fee` | 0 | Fee deducted per exported MWh (€/MWh), fixed or market pricing |
 | `--export-pricing` | fixed | `fixed` or `market` (last-365-days SI day-ahead cache) |
+| `--tariff-group` | 0 | Network tariff user group, or `manual` |
+| `--ove-spte-fee` | 3.44078 | OVE-SPTE per kW (€/kW/month) |
+| `--ove-spte-per-kwh` | off | Draft (not adopted) per-kWh OVE-SPTE instead |
 
 See `uv run solar-sim --help` for all options.
 
@@ -163,6 +202,7 @@ src/solar_battery_simulator/
 ├── gui.py            # NiceGUI web app (solar-gui)
 ├── simulator.py      # simulation engine + CLI (solar-sim)
 ├── data_readers.py   # CSV / Excel input parsing, network tariffs
+├── time_blocks.py    # tariff time blocks from timestamps, work-free days
 ├── price_cache.py    # rolling SI day-ahead price cache (solar-price-cache)
 ├── hupx_prices.py    # HUPX price fetcher (solar-hupx-prices)
 └── cenikOmreznin.csv # default network tariffs

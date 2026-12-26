@@ -37,7 +37,11 @@ from solar_battery_simulator.price_cache import (
 )
 from solar_battery_simulator.simulator import (
     BATTERY_SUBSIDY_BASES,
+    DEFAULT_OVE_SPTE_FEE,
+    DEFAULT_POWER_FEES,
     DEFAULT_REFERENCE_SOLAR_KW,
+    DEFAULT_TRANSMISSION_COSTS,
+    DRAFT_OVE_SPTE_KWH_FEE,
     MultiScenarioAnalyzer,
     PowerFlowSimulator,
     SubsidyConfig,
@@ -232,8 +236,30 @@ def make_transmission_costs(b1, b2, b3, b4, b5):
     return {"block1": b1, "block2": b2, "block3": b3, "block4": b4, "block5": b5}
 
 
-def make_monthly_power_fees(b1, b2, b3, b4, b5):
-    return {"block1": b1, "block2": b2, "block3": b3, "block4": b4, "block5": b5}
+def make_monthly_power_fees(b1, b2, b3, b4, b5, jan_feb=None, nov_dec=None):
+    """Power fees by block; block 1's season-part rates default to ``b1``."""
+    return {
+        "block1": b1,
+        "block2": b2,
+        "block3": b3,
+        "block4": b4,
+        "block5": b5,
+        "block1_jan_feb": b1 if jan_feb is None else jan_feb,
+        "block1_nov_dec": b1 if nov_dec is None else nov_dec,
+    }
+
+
+# Block 1 rates by part of the high season: (input key, tariff key, label)
+SEASON_PART_INPUTS = (
+    ("pf1_jan_feb", "block1_jan_feb", "Block 1 Jan\u2013Feb"),
+    ("pf1_nov_dec", "block1_nov_dec", "Block 1 Nov\u2013Dec"),
+)
+# Sidebar inputs that show the network tariff rates
+RATE_INPUTS = (
+    *(f"tb{i}" for i in range(1, 6)),
+    *(f"pf{i}" for i in range(1, 6)),
+    *(key for key, _, _ in SEASON_PART_INPUTS),
+)
 
 
 TARIFF_MANUAL = "manual"
@@ -272,7 +298,7 @@ def resolve_network_tariffs(params: dict) -> tuple[dict, dict]:
     """(transmission_costs, monthly_power_fees) for the selected source.
 
     A user group is read from the tariff file at run time; ``"manual"`` (or no
-    selection) uses the tb1-5 / pf1-5 inputs.
+    selection) uses the tb1-5 / pf1-5 / pf1_jan_feb / pf1_nov_dec inputs.
     """
     group = params.get("tariff_group", TARIFF_MANUAL)
     if group and group != TARIFF_MANUAL:
@@ -285,8 +311,17 @@ def resolve_network_tariffs(params: dict) -> tuple[dict, dict]:
         )
     return (
         make_transmission_costs(*(params[f"tb{i}"] for i in range(1, 6))),
-        make_monthly_power_fees(*(params[f"pf{i}"] for i in range(1, 6))),
+        make_monthly_power_fees(
+            *(params[f"pf{i}"] for i in range(1, 6)),
+            jan_feb=params.get("pf1_jan_feb"),
+            nov_dec=params.get("pf1_nov_dec"),
+        ),
     )
+
+
+def _ove_spte_kwh_fee(params: dict) -> float:
+    value = params.get("ove_spte_kwh_fee")
+    return DRAFT_OVE_SPTE_KWH_FEE if value is None else float(value)
 
 
 def _show_input_warnings(warnings: list[str]) -> None:
@@ -335,6 +370,8 @@ async def run_single_simulation(params: dict, results_container, spinner):
             transmission_costs=transmission_costs,
             monthly_power_fees=monthly_power_fees,
             ove_spte_fee=params["ove_spte_fee"],
+            ove_spte_per_kwh=params.get("ove_spte_per_kwh", False),
+            ove_spte_kwh_fee=_ove_spte_kwh_fee(params),
             enable_power_smoothing=params["enable_power_smoothing"],
             min_soc_reserve=params["min_soc_reserve"],
             max_power_by_block=max_power_by_block,
@@ -1232,6 +1269,8 @@ async def run_batch_analysis(
             transmission_costs=transmission_costs,
             monthly_power_fees=monthly_power_fees,
             ove_spte_fee=params["ove_spte_fee"],
+            ove_spte_per_kwh=params.get("ove_spte_per_kwh", False),
+            ove_spte_kwh_fee=_ove_spte_kwh_fee(params),
             enable_power_smoothing=params["enable_power_smoothing"],
             min_soc_reserve=params["min_soc_reserve"],
             max_power_by_block=max_power_by_block,
@@ -1499,17 +1538,13 @@ DEFAULTS = {
     "export_fee": 0.0,
     "reference_solar_kw": DEFAULT_REFERENCE_SOLAR_KW,
     "export_price_mode": EXPORT_MODE_FIXED,
-    "tb1": 0.01282,
-    "tb2": 0.01216,
-    "tb3": 0.01186,
-    "tb4": 0.01164,
-    "tb5": 0.01175,
-    "pf1": 3.75969,
-    "pf2": 1.05262,
-    "pf3": 0.12837,
-    "pf4": 0.0,
-    "pf5": 0.0,
-    "ove_spte_fee": 3.44078,
+    **{f"tb{i}": DEFAULT_TRANSMISSION_COSTS[f"block{i}"] for i in range(1, 6)},
+    **{f"pf{i}": DEFAULT_POWER_FEES[f"block{i}"] for i in range(1, 6)},
+    "pf1_jan_feb": DEFAULT_POWER_FEES["block1_jan_feb"],
+    "pf1_nov_dec": DEFAULT_POWER_FEES["block1_nov_dec"],
+    "ove_spte_fee": DEFAULT_OVE_SPTE_FEE,
+    "ove_spte_per_kwh": False,
+    "ove_spte_kwh_fee": DRAFT_OVE_SPTE_KWH_FEE,
     "enable_power_smoothing": False,
     "min_soc_reserve": 0.2,
     "max_power_block1": 250.0,
@@ -1712,6 +1747,13 @@ def apply_batch_preset(inputs: dict, preset: dict) -> list:
     tariff file when the group is known, so manual rates stay as saved.
     """
     applied = []
+    # Settings saved before block 1 had season-part rates: its one rate covered them all
+    if "pf1" in preset:
+        preset = {key: preset["pf1"] for key, _, _ in SEASON_PART_INPUTS} | preset
+    # A user group's rates come from the tariff file: saved copies may be from an older file,
+    # and re-selecting the current group would not overwrite them
+    if preset.get("tariff_group", TARIFF_MANUAL) != TARIFF_MANUAL:
+        preset = {k: v for k, v in preset.items() if k not in RATE_INPUTS}
     for key, value in preset.items():
         if key == "tariff_group":
             continue
@@ -1800,10 +1842,12 @@ def _transmission_section(inputs):
         with ui.row().classes("q-gutter-sm"):
             for i in range(1, 6):
                 _number(f"Block {i}", f"pf{i}", inputs, step=0.01)
+        ui.label("Block 1 by part of the high season (\u20ac/kW/month)").classes("text-caption")
+        with ui.row().classes("q-gutter-sm"):
+            for key, _, label in SEASON_PART_INPUTS:
+                _number(label, key, inputs, step=0.01)
 
-        rate_inputs = [inputs[f"tb{i}"] for i in range(1, 6)] + [
-            inputs[f"pf{i}"] for i in range(1, 6)
-        ]
+        rate_inputs = [inputs[key] for key in RATE_INPUTS]
 
         def _apply(group) -> None:
             manual = group == TARIFF_MANUAL or group not in tariffs
@@ -1812,6 +1856,9 @@ def _transmission_section(inputs):
                 for i in range(1, 6):
                     inputs[f"tb{i}"].value = rates["transmission_costs"][f"block{i}"]
                     inputs[f"pf{i}"].value = rates["monthly_power_fees"][f"block{i}"]
+                fees = rates["monthly_power_fees"]
+                for key, tariff_key, _ in SEASON_PART_INPUTS:
+                    inputs[key].value = fees.get(tariff_key, fees["block1"])
             for widget in rate_inputs:
                 if manual:
                     widget.props(remove="readonly")
@@ -1840,7 +1887,17 @@ def _transmission_section(inputs):
         _apply(source.value)
 
         ui.separator()
-        _number("OVE-SPTE fee", "ove_spte_fee", inputs, step=0.01, suffix="\u20ac/kW/mo")
+        per_kw = _number("OVE-SPTE fee", "ove_spte_fee", inputs, step=0.01, suffix="\u20ac/kW/mo")
+        draft = ui.switch(
+            "OVE-SPTE per kWh (draft 2027, not adopted)", value=DEFAULTS["ove_spte_per_kwh"]
+        )
+        draft.tooltip("Proposed decree: charge every kWh taken from the grid instead of per kW")
+        inputs["ove_spte_per_kwh"] = draft
+        per_kwh = _number(
+            "Draft OVE-SPTE fee", "ove_spte_kwh_fee", inputs, step=0.0001, suffix="\u20ac/kWh"
+        )
+        per_kw.bind_visibility_from(draft, "value", value=False)
+        per_kwh.bind_visibility_from(draft, "value", value=True)
 
 
 def _smoothing_section(inputs):

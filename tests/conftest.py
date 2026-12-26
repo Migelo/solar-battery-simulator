@@ -50,7 +50,6 @@ def minimal_consumption_csv(tmp_path):
             ),
             "energy_kwh": [0.5] * 96,
             "power_kw": [2.0] * 96,
-            "transmission_block": [3] * 96,  # Block 3 for simplicity
             "extra": [""] * 96,
         }
     )
@@ -72,7 +71,6 @@ def winter_consumption_csv(tmp_path):
             ).strftime("%d. %m. %Y %H:%M:%S"),
             "energy_kwh": [0.5] * n_intervals,
             "power_kw": [2.0] * n_intervals,
-            "transmission_block": [3] * n_intervals,
             "extra": [""] * n_intervals,
         }
     )

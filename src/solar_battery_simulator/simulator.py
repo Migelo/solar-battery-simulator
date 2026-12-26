@@ -16,8 +16,8 @@ Key Features:
 
 Input Data Requirements:
     - production.csv: Solar generation data with timestamp_id and solar_power_kw columns
-    - consumption.csv: Electricity consumption with datetime, energy (kWh), power (kW),
-      and transmission_block columns
+    - consumption.csv: Electricity consumption with datetime, energy (kWh) and power (kW)
+      columns (network tariff time blocks follow from the timestamps)
 
 Output Files Generated (all inside ``--out-dir``, default ``outputs/run-YYYYMMDD-HHMMSS``):
     Single Mode:
@@ -87,6 +87,7 @@ from solar_battery_simulator.data_readers import (
     trim_consumption_to_one_year,
     trim_production_to_one_year,
 )
+from solar_battery_simulator.time_blocks import slovenian_holidays, transmission_blocks
 
 warnings.filterwarnings("ignore")
 
@@ -95,6 +96,31 @@ DEFAULT_REFERENCE_SOLAR_KW = 640.6
 
 # What the battery-subsidy capacity ratio (kWh battery per kW) is measured against
 BATTERY_SUBSIDY_BASES = ("solar", "inverter", "sum")
+
+# Network tariffs used when none are given: user group 0 (households), 2027, excl. VAT.
+# Energy rates in EUR/kWh, power rates in EUR/kW/month.
+DEFAULT_TRANSMISSION_COSTS = {
+    "block1": 0.02174,
+    "block2": 0.02114,
+    "block3": 0.01969,
+    "block4": 0.01626,
+    "block5": 0.01886,
+}
+DEFAULT_POWER_FEES = {
+    "block1": 3.23942,
+    "block2": 1.86803,
+    "block3": 0.68853,
+    "block4": 0.17385,
+    "block5": 0.00544,
+    # What block 1 is actually billed in 2027 (transitional discount)
+    "block1_jan_feb": 2.26759,
+    "block1_nov_dec": 2.91547,
+}
+
+# OVE-SPTE contribution: the current per-kW rate (EUR/kW/month), and the per-kWh rate
+# (EUR/kWh) of the draft 2027 decree, which has not been adopted.
+DEFAULT_OVE_SPTE_FEE = 3.44078
+DRAFT_OVE_SPTE_KWH_FEE = 0.0037
 
 # Parent directory for default timestamped CLI output directories.
 DEFAULT_OUT_DIR_PARENT = "outputs"
@@ -234,47 +260,6 @@ def _input_fingerprint(*paths: str | None) -> str:
     return ":".join("none" if p is None else _file_fingerprint(p) for p in paths)
 
 
-def easter_sunday(year: int) -> datetime.date:
-    """Gregorian Easter Sunday (anonymous Gregorian / Meeus algorithm)."""
-    a = year % 19
-    b, c = divmod(year, 100)
-    d, e = divmod(b, 4)
-    f = (b + 8) // 25
-    g = (b - f + 1) // 3
-    h = (19 * a + b - d - g + 15) % 30
-    i, k = divmod(c, 4)
-    m = (32 + 2 * e + 2 * i - h - k) % 7
-    n = (a + 11 * h + 22 * m) // 451
-    month, day = divmod(h + m - 7 * n + 114, 31)
-    return datetime.date(year, month, day + 1)
-
-
-def slovenian_holidays(year: int) -> set[datetime.date]:
-    """Work-free days in Slovenia (dela prosti dnevi) for the given year."""
-    fixed = [
-        (1, 1),  # New Year
-        (1, 2),  # New Year (second day)
-        (2, 8),  # Prešeren Day
-        (4, 27),  # Day of Uprising Against Occupation
-        (5, 1),  # Labour Day
-        (5, 2),  # Labour Day
-        (6, 25),  # Statehood Day
-        (8, 15),  # Assumption Day
-        (10, 31),  # Reformation Day
-        (11, 1),  # Remembrance Day
-        (12, 25),  # Christmas
-        (12, 26),  # Independence and Unity Day
-    ]
-    days = {datetime.date(year, m, d) for m, d in fixed}
-    easter = easter_sunday(year)
-    days |= {
-        easter,  # Easter Sunday
-        easter + datetime.timedelta(days=1),  # Easter Monday
-        easter + datetime.timedelta(days=49),  # Whit Sunday
-    }
-    return days
-
-
 @functools.lru_cache(maxsize=4)
 def _load_aligned_inputs(
     production_file: str,
@@ -330,7 +315,7 @@ def _build_aligned_inputs(
             ),
             "consumption_kwh": consumption_df["consumption_kwh"],
             "consumption_kw": consumption_df["consumption_kw"],
-            "transmission_block": consumption_df["transmission_block"],
+            "transmission_block": transmission_blocks(consumption_df["datetime"]),
         }
     )
 
@@ -446,7 +431,9 @@ class PowerFlowSimulator:
         consumption_file: str = "data/consumption.csv",
         transmission_costs: dict[str, float] = None,
         monthly_power_fees: dict[str, float] = None,
-        ove_spte_fee: float = 3.44078,
+        ove_spte_fee: float = DEFAULT_OVE_SPTE_FEE,
+        ove_spte_per_kwh: bool = False,
+        ove_spte_kwh_fee: float = DRAFT_OVE_SPTE_KWH_FEE,
         peak_price: float = 0.14683,
         off_peak_price: float = 0.10664,
         enable_power_smoothing: bool = False,
@@ -475,6 +462,9 @@ class PowerFlowSimulator:
             transmission_costs (Dict[str, float]): Transmission costs by block (block1-block5)
             monthly_power_fees (Dict[str, float]): Monthly power fees by block (EUR/kW/month for max power)
             ove_spte_fee (float): OVE-SPTE fee rate in EUR/kW/month (default: 3.44078)
+            ove_spte_per_kwh (bool): Charge OVE-SPTE per kWh imported from the grid instead,
+                as in the draft 2027 decree (not adopted; default: off)
+            ove_spte_kwh_fee (float): Rate for ove_spte_per_kwh in EUR/kWh (default: 0.0037)
             peak_price (float): Peak hour electricity price in EUR/kWh (6am-10pm weekdays)
             off_peak_price (float): Off-peak hour electricity price in EUR/kWh (nights and weekends)
             heating_config (dict): Heating load configuration with keys:
@@ -521,30 +511,16 @@ class PowerFlowSimulator:
         self.export_price_alignment = export_price_alignment
         self.export_fee_eur_mwh = export_fee_eur_mwh
 
-        # Transmission costs (EUR/kWh) - 5 blocks (1=most expensive, 3=cheapest)
+        # Network tariffs per block (1 = most expensive)
         if transmission_costs is None:
-            transmission_costs = {
-                "block1": 0.01282,
-                "block2": 0.01216,
-                "block3": 0.01186,
-                "block4": 0.01164,
-                "block5": 0.01175,
-            }
+            transmission_costs = dict(DEFAULT_TRANSMISSION_COSTS)
         self.transmission_costs = transmission_costs
-
-        # Monthly power fees (EUR/kW/month) - based on max power in each block
         if monthly_power_fees is None:
-            monthly_power_fees = {
-                "block1": 3.75969,
-                "block2": 1.05262,
-                "block3": 0.12837,
-                "block4": 0.0,
-                "block5": 0.0,
-            }
+            monthly_power_fees = dict(DEFAULT_POWER_FEES)
         self.monthly_power_fees = monthly_power_fees
-
-        # OVE-SPTE fee (EUR/kW/month) - weighted block power cost
         self.ove_spte_fee = ove_spte_fee
+        self.ove_spte_per_kwh = ove_spte_per_kwh
+        self.ove_spte_kwh_fee = ove_spte_kwh_fee
 
         # Electricity pricing (EUR/kWh)
         self.peak_price = peak_price  # 6am-10pm weekdays
@@ -560,9 +536,9 @@ class PowerFlowSimulator:
             self.max_power_by_block = {
                 1: 250.0,  # Block 1: Most expensive, lowest threshold
                 2: 250.0,  # Block 2: Second most expensive
-                3: 340.0,  # Block 3: Medium cost
-                4: 2000.0,  # Block 4: High threshold (no monthly fees)
-                5: 2000.0,  # Block 5: High threshold (no monthly fees)
+                3: 340.0,  # Block 3: Medium cost (daytime peaks of low-season workdays)
+                4: 2000.0,  # Block 4: High threshold (low monthly fee)
+                5: 2000.0,  # Block 5: High threshold (negligible monthly fee)
             }
         else:
             self.max_power_by_block = max_power_by_block
@@ -614,8 +590,7 @@ class PowerFlowSimulator:
                 - Column 1: datetime (format: 'DD. MM. YYYY HH:MM:SS')
                 - Column 2: energy_wh (energy consumed in 15-min interval, actually kWh)
                 - Column 3: power_w (average power during interval, actually kW)
-                - Column 4: transmission_block (1-5, time-of-use pricing block)
-                - Column 5: extra (empty column, automatically dropped)
+                - Further columns (e.g. a block number) are ignored
 
         Processing Steps:
             1. Load both CSV files and standardize column names
@@ -624,7 +599,8 @@ class PowerFlowSimulator:
             4. Take the production of the same month/day/time as each consumption interval
                start (label - 15 min, local time converted to CET); 29 February reuses
                28 February unless the production profile has it
-            5. Add time-based features (hour, weekday, month, peak hour flags)
+            5. Add the network tariff time block of each interval and time-based features
+               (hour, weekday, month, peak hour flags)
 
         Side Effects:
             - Sets self.df with the aligned dataset
@@ -633,7 +609,7 @@ class PowerFlowSimulator:
         Raises:
             FileNotFoundError: If either input file is not found
             ValueError: If a file type is unsupported, the layout is unrecognised,
-                or timestamps/values/blocks fail to parse (see data_readers), or the
+                or timestamps/values fail to parse (see data_readers), or the
                 production file is shorter than a full year
 
         Notes:
@@ -1251,7 +1227,9 @@ class PowerFlowSimulator:
         self.max_power_by_block_simulated = max_power_by_block
 
         # Calculate OVE-SPTE cost
-        ove_spte_cost_details = self.calculate_ove_spte_cost(max_power_by_block)
+        ove_spte_cost_details = self.calculate_ove_spte_cost(
+            max_power_by_block, float(grid_import_kwh.sum())
+        )
         annual_ove_spte_cost = ove_spte_cost_details.get("annual_ove_spte_cost_eur", 0)
 
         # Calculate monthly power fees for solar+battery system
@@ -1272,7 +1250,9 @@ class PowerFlowSimulator:
         self.max_power_by_block_baseline = max_power_by_block
 
         # Calculate baseline OVE-SPTE cost (consumption without any generation)
-        baseline_ove_spte_cost = self.calculate_ove_spte_cost(max_power_by_block)
+        baseline_ove_spte_cost = self.calculate_ove_spte_cost(
+            max_power_by_block, float(self.df["consumption_kwh"].sum())
+        )
         annual_ove_spte_cost = baseline_ove_spte_cost.get("annual_ove_spte_cost_eur", 0)
 
         # Calculate baseline monthly power fees (consumption without any generation)
@@ -1306,6 +1286,9 @@ class PowerFlowSimulator:
             f"  Savings vs baseline: €{savings_vs_baseline:.2f}/year ({savings_vs_baseline / baseline_cost * 100:.1f}%)"
         )
 
+        # The draft per-kWh OVE-SPTE contribution is a variable cost, the per-kW one a fixed one
+        variable_ove_spte = system_ove_spte_cost if self.ove_spte_per_kwh else 0.0
+
         return {
             "baseline_cost": baseline_cost,
             "solar_battery_cost": net_cost_battery,
@@ -1314,10 +1297,10 @@ class PowerFlowSimulator:
             "export_fee_cost": export_fee_cost,
             "export_kwh": total_export_kwh,
             "avg_export_price": avg_export_price,
-            "variable_energy_cost": float(grid_import_cost),
+            "variable_energy_cost": float(grid_import_cost + variable_ove_spte),
             "power_fee_cost": float(system_power_fee_cost),
             "ove_spte_cost": float(system_ove_spte_cost),
-            "fixed_cost": float(system_power_fee_cost + system_ove_spte_cost),
+            "fixed_cost": float(system_power_fee_cost + system_ove_spte_cost - variable_ove_spte),
         }
 
     def calculate_transmission_cost_breakdown(self) -> dict[str, dict[str, float]]:
@@ -1371,7 +1354,7 @@ class PowerFlowSimulator:
 
             # Monthly power fee (EUR/month); annual uses shared MONTHS_BLOCK_ACTIVE
             # so the displayed table matches the billed costs
-            power_fee_rate = self.monthly_power_fees[f"block{block}"]
+            power_fee_rate = self._power_fee_rate(block)
             monthly_power_fee_eur = max_import_power_kw * power_fee_rate
             annual_power_fee_eur = monthly_power_fee_eur * self.MONTHS_BLOCK_ACTIVE[block]
 
@@ -1408,7 +1391,7 @@ class PowerFlowSimulator:
                 block_analysis[f"block_{block_num}"]["max_import_power_kw"] = max_powers[i]
 
                 # Recalculate power fees with adjusted max power
-                power_fee_rate = self.monthly_power_fees[f"block{block_num}"]
+                power_fee_rate = self._power_fee_rate(block_num)
                 monthly_power_fee_eur = max_powers[i] * power_fee_rate
                 annual_power_fee_eur = monthly_power_fee_eur * self.MONTHS_BLOCK_ACTIVE[block_num]
                 block_analysis[f"block_{block_num}"]["monthly_power_fee_eur"] = (
@@ -1443,12 +1426,25 @@ class PowerFlowSimulator:
             print("Block Power (kW):", block_power)
         return block_power
 
-    def calculate_ove_spte_cost(self, max_power_by_block: dict[str, float]) -> dict[str, float]:
+    def calculate_ove_spte_cost(
+        self, max_power_by_block: dict[str, float], grid_import_kwh: float | None = None
+    ) -> dict[str, float]:
         """
-        Calculate OVE-SPTE cost based on weighted block power usage.
-        The fee (EUR/kW/month) applies to block 1 power in the 4 high-season months and
-        to block 2 power in the other 8, so the annual cost is
-        (4 × Block1_max_power + 8 × Block2_max_power) × ove_spte_fee.
+        Calculate the annual OVE-SPTE contribution.
+
+        Per kW (current rule): the fee (EUR/kW/month) applies to block 1 power in the 4
+        high-season months and to block 2 power in the other 8, so the annual cost is
+        (4 × Block1_max_power + 8 × Block2_max_power) × ove_spte_fee. Block 2 only occurs
+        in the high season, but its billing power (never below block 1's) still exists for
+        the low-season months.
+
+        Per kWh (``ove_spte_per_kwh``, draft 2027 decree, not adopted): ove_spte_kwh_fee
+        for every kWh taken from the grid.
+
+        Args:
+            max_power_by_block: Billing power per block, from calculate_block_power.
+            grid_import_kwh: Energy taken from the grid, used per kWh only. Defaults to
+                the simulated system's.
 
         Returns:
             Dict with OVE-SPTE cost details
@@ -1456,6 +1452,17 @@ class PowerFlowSimulator:
         if self.simulation_results is None:
             print("No simulation results available. Run simulation first.")
             return {}
+
+        if self.ove_spte_per_kwh:
+            if grid_import_kwh is None:
+                grid_import_kwh = float(self.simulation_results["grid_import_kwh"].sum())
+            annual_cost = grid_import_kwh * self.ove_spte_kwh_fee
+            return {
+                "grid_import_kwh": grid_import_kwh,
+                "ove_spte_rate_eur_per_kwh": self.ove_spte_kwh_fee,
+                "monthly_ove_spte_cost_eur": annual_cost / 12,
+                "annual_ove_spte_cost_eur": annual_cost,
+            }
 
         # Calculate weighted power: 4 × Block1 + 8 × Block2
         weighted_power_kw = 4 * max_power_by_block["block_1"] + 8 * max_power_by_block["block_2"]
@@ -1471,10 +1478,22 @@ class PowerFlowSimulator:
             "annual_ove_spte_cost_eur": annual_ove_spte_cost,
         }
 
-    # Months each transmission block is billed per year (Slovenian seasonal tariff:
-    # block 1 high season Nov-Mar ~4 months, block 5 low season ~8 months).
+    # Months each transmission block occurs per year under the 2027 schedule (high season
+    # Nov-Feb: blocks 1 and 2 on its workdays only, block 5 in the low season only).
     # Single source of truth for charged costs AND displayed breakdown.
-    MONTHS_BLOCK_ACTIVE = {1: 4, 2: 12, 3: 12, 4: 12, 5: 8}
+    MONTHS_BLOCK_ACTIVE = {1: 4, 2: 4, 3: 12, 4: 12, 5: 8}
+
+    def _power_fee_rate(self, block: int) -> float:
+        """Power rate (EUR/kW/month) of a block, averaged over the months it is billed.
+
+        Block 1 may be priced differently in January-February and November-December.
+        """
+        rate = self.monthly_power_fees[f"block{block}"]
+        if block != 1:
+            return rate
+        jan_feb = self.monthly_power_fees.get("block1_jan_feb", rate)
+        nov_dec = self.monthly_power_fees.get("block1_nov_dec", rate)
+        return (jan_feb + nov_dec) / 2  # two months each
 
     def _calculate_monthly_power_fees(self, max_power_by_block: dict[str, float]) -> float:
         """Calculate monthly power fees for solar+battery scenario"""
@@ -1486,8 +1505,7 @@ class PowerFlowSimulator:
         # Calculate power fees for each block based on max grid import power
         for block in [1, 2, 3, 4, 5]:
             max_power_kw = max_power_by_block[f"block_{block}"]
-            power_fee_rate = self.monthly_power_fees[f"block{block}"]
-            monthly_power_fee = max_power_kw * power_fee_rate
+            monthly_power_fee = max_power_kw * self._power_fee_rate(block)
             months_block_is_active = self.MONTHS_BLOCK_ACTIVE[block]
             annual_power_fee = monthly_power_fee * months_block_is_active
             total_annual_power_fees += annual_power_fee
@@ -1678,6 +1696,8 @@ def _batch_simulation_func(
     export_price_alignment: str = ALIGN_AUTO,
     export_fee_eur_mwh: float = 0.0,
     reference_solar_kw: float = DEFAULT_REFERENCE_SOLAR_KW,
+    ove_spte_per_kwh: bool = False,
+    ove_spte_kwh_fee: float = DRAFT_OVE_SPTE_KWH_FEE,
 ) -> dict[str, Any]:
     """
     Run one batch scenario with its console output suppressed.
@@ -1707,6 +1727,8 @@ def _batch_simulation_func(
                 transmission_costs=transmission_costs,
                 monthly_power_fees=monthly_power_fees,
                 ove_spte_fee=ove_spte_fee,
+                ove_spte_per_kwh=ove_spte_per_kwh,
+                ove_spte_kwh_fee=ove_spte_kwh_fee,
                 peak_price=peak_price,
                 off_peak_price=off_peak_price,
                 enable_power_smoothing=enable_power_smoothing,
@@ -1861,7 +1883,9 @@ class MultiScenarioAnalyzer:
         consumption_file: str = "data/consumption.csv",
         transmission_costs: dict[str, float] = None,
         monthly_power_fees: dict[str, float] = None,
-        ove_spte_fee: float = 3.44078,
+        ove_spte_fee: float = DEFAULT_OVE_SPTE_FEE,
+        ove_spte_per_kwh: bool = False,
+        ove_spte_kwh_fee: float = DRAFT_OVE_SPTE_KWH_FEE,
         enable_power_smoothing: bool = False,
         min_soc_reserve: float = 0.2,
         max_power_by_block: dict[int, float] = None,
@@ -1933,26 +1957,16 @@ class MultiScenarioAnalyzer:
         self.production_file = production_file
         self.consumption_file = consumption_file
 
-        # Transmission costs (EUR/kWh) - 5 blocks (1=most expensive, 3=cheapest)
+        # Network tariffs per block (1 = most expensive)
         if transmission_costs is None:
-            transmission_costs = {
-                "block1": 0.01282,
-                "block2": 0.01216,
-                "block3": 0.01186,
-                "block4": 0.01164,
-                "block5": 0.01175,
-            }
+            transmission_costs = dict(DEFAULT_TRANSMISSION_COSTS)
         self.transmission_costs = transmission_costs
         if monthly_power_fees is None:
-            monthly_power_fees = {
-                "block1": 3.75969,
-                "block2": 1.05262,
-                "block3": 0.12837,
-                "block4": 0.0,
-                "block5": 0.0,
-            }
+            monthly_power_fees = dict(DEFAULT_POWER_FEES)
         self.monthly_power_fees = monthly_power_fees
         self.ove_spte_fee = ove_spte_fee
+        self.ove_spte_per_kwh = ove_spte_per_kwh
+        self.ove_spte_kwh_fee = ove_spte_kwh_fee
 
         # Power smoothing parameters
         self.enable_power_smoothing = enable_power_smoothing
@@ -2064,6 +2078,8 @@ class MultiScenarioAnalyzer:
             export_price_alignment=self.export_price_alignment,
             export_fee_eur_mwh=self.export_fee_eur_mwh,
             reference_solar_kw=self.reference_solar_kw,
+            ove_spte_per_kwh=self.ove_spte_per_kwh,
+            ove_spte_kwh_fee=self.ove_spte_kwh_fee,
         )
 
     def _check_inputs(self) -> None:
@@ -3101,6 +3117,8 @@ class MultiScenarioAnalyzer:
                     transmission_costs=self.transmission_costs,
                     monthly_power_fees=self.monthly_power_fees,
                     ove_spte_fee=self.ove_spte_fee,
+                    ove_spte_per_kwh=self.ove_spte_per_kwh,
+                    ove_spte_kwh_fee=self.ove_spte_kwh_fee,
                     enable_power_smoothing=True,
                     max_power_block1=float(power_block_1),
                     max_power_block2=float(power_block_2),
@@ -3445,8 +3463,13 @@ class MultiScenarioAnalyzer:
 
 
 # Rates used by --tariff-group manual for per-block flags that are not given.
-MANUAL_TRANSMISSION_DEFAULTS = (0.01282, 0.01216, 0.01186, 0.01164, 0.01175)
-MANUAL_POWER_FEE_DEFAULTS = (3.75969, 1.05262, 0.12837, 0.0, 0.0)
+MANUAL_TRANSMISSION_DEFAULTS = tuple(DEFAULT_TRANSMISSION_COSTS[f"block{i}"] for i in range(1, 6))
+MANUAL_POWER_FEE_DEFAULTS = tuple(DEFAULT_POWER_FEES[f"block{i}"] for i in range(1, 6))
+# Block 1 rates by part of the high season: (args attribute, tariff key)
+_SEASON_PART_FLAGS = (
+    ("power_fee_block1_jan_feb", "block1_jan_feb"),
+    ("power_fee_block1_nov_dec", "block1_nov_dec"),
+)
 
 
 def _manual_tariff_flags_error(args) -> str | None:
@@ -3460,11 +3483,21 @@ def _manual_tariff_flags_error(args) -> str | None:
         for i in range(1, 6)
         if getattr(args, f"{kind}{i}") is not None
     ]
+    given += [
+        f"--{attr.replace('_', '-')}"
+        for attr, _ in _SEASON_PART_FLAGS
+        if getattr(args, attr, None) is not None
+    ]
     if args.tariff_group.lower() != "manual":
         if given:
             verb = "requires" if len(given) == 1 else "require"
             return f"{', '.join(given)} {verb} --tariff-group manual"
         return None
+    # --power-fee-block1 alone prices all four high-season months; without it, the defaults
+    for attr, key in _SEASON_PART_FLAGS:
+        if getattr(args, attr, None) is None:
+            block1 = args.power_fee_block1
+            setattr(args, attr, DEFAULT_POWER_FEES[key] if block1 is None else block1)
     for i in range(1, 6):
         if getattr(args, f"transmission_block{i}") is None:
             setattr(args, f"transmission_block{i}", MANUAL_TRANSMISSION_DEFAULTS[i - 1])
@@ -3479,7 +3512,12 @@ def _cli_network_tariffs(args) -> tuple[dict[str, float], dict[str, float]]:
         print("Network tariff: manual")
         return (
             {f"block{i}": getattr(args, f"transmission_block{i}") for i in range(1, 6)},
-            {f"block{i}": getattr(args, f"power_fee_block{i}") for i in range(1, 6)},
+            {f"block{i}": getattr(args, f"power_fee_block{i}") for i in range(1, 6)}
+            | {
+                key: value
+                for attr, key in _SEASON_PART_FLAGS
+                if (value := getattr(args, attr, None)) is not None
+            },
         )
     if args.tariff_file is None:
         args.tariff_file = default_tariff_file()
@@ -3657,31 +3695,31 @@ def main():
         "--transmission-block1",
         type=float,
         default=None,
-        help="Block 1 transmission cost in EUR/kWh (needs --tariff-group manual; default: 0.01282)",
+        help="Block 1 transmission cost in EUR/kWh (needs --tariff-group manual; default: 0.02174)",
     )
     parser.add_argument(
         "--transmission-block2",
         type=float,
         default=None,
-        help="Block 2 transmission cost in EUR/kWh (needs --tariff-group manual; default: 0.01216)",
+        help="Block 2 transmission cost in EUR/kWh (needs --tariff-group manual; default: 0.02114)",
     )
     parser.add_argument(
         "--transmission-block3",
         type=float,
         default=None,
-        help="Block 3 transmission cost in EUR/kWh (needs --tariff-group manual; default: 0.01186)",
+        help="Block 3 transmission cost in EUR/kWh (needs --tariff-group manual; default: 0.01969)",
     )
     parser.add_argument(
         "--transmission-block4",
         type=float,
         default=None,
-        help="Block 4 transmission cost in EUR/kWh (needs --tariff-group manual; default: 0.01164)",
+        help="Block 4 transmission cost in EUR/kWh (needs --tariff-group manual; default: 0.01626)",
     )
     parser.add_argument(
         "--transmission-block5",
         type=float,
         default=None,
-        help="Block 5 transmission cost in EUR/kWh (needs --tariff-group manual; default: 0.01175)",
+        help="Block 5 transmission cost in EUR/kWh (needs --tariff-group manual; default: 0.01886)",
     )
 
     # Monthly power fees
@@ -3689,39 +3727,64 @@ def main():
         "--power-fee-block1",
         type=float,
         default=None,
-        help="Block 1 monthly power fee in EUR/kW/month (needs --tariff-group manual; default: 3.75969)",
+        help="Block 1 monthly power fee in EUR/kW/month (needs --tariff-group manual; default: 3.23942)",
     )
     parser.add_argument(
         "--power-fee-block2",
         type=float,
         default=None,
-        help="Block 2 monthly power fee in EUR/kW/month (needs --tariff-group manual; default: 1.05262)",
+        help="Block 2 monthly power fee in EUR/kW/month (needs --tariff-group manual; default: 1.86803)",
     )
     parser.add_argument(
         "--power-fee-block3",
         type=float,
         default=None,
-        help="Block 3 monthly power fee in EUR/kW/month (needs --tariff-group manual; default: 0.12837)",
+        help="Block 3 monthly power fee in EUR/kW/month (needs --tariff-group manual; default: 0.68853)",
     )
     parser.add_argument(
         "--power-fee-block4",
         type=float,
         default=None,
-        help="Block 4 monthly power fee in EUR/kW/month (needs --tariff-group manual; default: 0.0)",
+        help="Block 4 monthly power fee in EUR/kW/month (needs --tariff-group manual; default: 0.17385)",
     )
     parser.add_argument(
         "--power-fee-block5",
         type=float,
         default=None,
-        help="Block 5 monthly power fee in EUR/kW/month (needs --tariff-group manual; default: 0.0)",
+        help="Block 5 monthly power fee in EUR/kW/month (needs --tariff-group manual; default: 0.00544)",
     )
+
+    for part, months, rate in (
+        ("jan-feb", "January-February", DEFAULT_POWER_FEES["block1_jan_feb"]),
+        ("nov-dec", "November-December", DEFAULT_POWER_FEES["block1_nov_dec"]),
+    ):
+        parser.add_argument(
+            f"--power-fee-block1-{part}",
+            type=float,
+            default=None,
+            help=f"Block 1 power fee in {months} in EUR/kW/month (needs --tariff-group manual; "
+            f"default: --power-fee-block1 if given, else {rate})",
+        )
 
     # OVE-SPTE fee
     parser.add_argument(
         "--ove-spte-fee",
         type=float,
-        default=3.44078,
+        default=DEFAULT_OVE_SPTE_FEE,
         help="OVE-SPTE fee rate in EUR/kW/month (default: 3.44078)",
+    )
+    parser.add_argument(
+        "--ove-spte-per-kwh",
+        action="store_true",
+        help="DRAFT 2027 decree, not yet adopted: charge OVE-SPTE per kWh taken from the grid "
+        "instead of per kW (default: off)",
+    )
+    parser.add_argument(
+        "--ove-spte-kwh-fee",
+        type=float,
+        default=None,
+        help="Draft OVE-SPTE rate in EUR/kWh (needs --ove-spte-per-kwh; "
+        f"default: {DRAFT_OVE_SPTE_KWH_FEE})",
     )
 
     # Multi-scenario analysis
@@ -3928,6 +3991,10 @@ def main():
     args = parser.parse_args()
     if tariff_error := _manual_tariff_flags_error(args):
         parser.error(tariff_error)
+    if args.ove_spte_kwh_fee is None:
+        args.ove_spte_kwh_fee = DRAFT_OVE_SPTE_KWH_FEE
+    elif not args.ove_spte_per_kwh:
+        parser.error("--ove-spte-kwh-fee requires --ove-spte-per-kwh")
     try:
         trim_production_to_one_year(load_production(args.production_file))
     except (OSError, ValueError) as exc:
@@ -4034,6 +4101,8 @@ def main():
             transmission_costs=transmission_costs,
             monthly_power_fees=monthly_power_fees,
             ove_spte_fee=args.ove_spte_fee,
+            ove_spte_per_kwh=args.ove_spte_per_kwh,
+            ove_spte_kwh_fee=args.ove_spte_kwh_fee,
             maintenance_fee_per_kw=args.maintenance_fee_per_kw,
             battery_maintenance_fee_per_kwh=args.battery_maintenance_fee_per_kwh,
             discount_rate=args.discount_rate,
@@ -4115,6 +4184,8 @@ def main():
             transmission_costs=transmission_costs,
             monthly_power_fees=monthly_power_fees,
             ove_spte_fee=args.ove_spte_fee,
+            ove_spte_per_kwh=args.ove_spte_per_kwh,
+            ove_spte_kwh_fee=args.ove_spte_kwh_fee,
             peak_price=args.peak_price,
             off_peak_price=args.off_peak_price,
             enable_power_smoothing=args.enable_power_smoothing,
@@ -4184,6 +4255,11 @@ def main():
                 print(
                     f"    Monthly power fee: {data['max_import_power_kw']:>6.1f} kW × €{data['power_fee_rate_eur_per_kw_per_month']:.5f}/kW/month = €{data['monthly_power_fee_eur']:>6.2f}/month"
                 )
+                if block == "block_1":
+                    print(
+                        "    (rate is the average of the Jan-Feb and Nov-Dec block 1 rates, "
+                        f"billed {simulator.MONTHS_BLOCK_ACTIVE[1]} months)"
+                    )
                 print(f"    Annual power fee: €{data['annual_power_fee_eur']:>6.2f}")
             else:
                 print("    Monthly power fee: €0.00/month (no fee for this block)")
@@ -4194,7 +4270,16 @@ def main():
         ove_spte_breakdown = simulator.calculate_ove_spte_cost(
             simulator.max_power_by_block_simulated
         )
-        if ove_spte_breakdown:
+        if ove_spte_breakdown and simulator.ove_spte_per_kwh:
+            print("  DRAFT per-kWh method (2027 proposal, not adopted)")
+            print(
+                f"  Grid import: {ove_spte_breakdown['grid_import_kwh']:.1f} kWh × "
+                f"€{ove_spte_breakdown['ove_spte_rate_eur_per_kwh']:.5f}/kWh"
+            )
+            print(
+                f"  Annual OVE-SPTE cost: €{ove_spte_breakdown['annual_ove_spte_cost_eur']:>6.2f}"
+            )
+        elif ove_spte_breakdown:
             print(
                 f"  Block 1 max power: {simulator.max_power_by_block_simulated['block_1']:>6.1f} kW"
             )
