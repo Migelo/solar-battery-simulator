@@ -196,7 +196,7 @@ def test_export_fee_reaches_batch_simulation(sunny_production_csv, minimal_consu
             consumption_file=str(minimal_consumption_csv),
             export_fee_eur_mwh=fee,
         )
-        return analyzer._cached_batch_simulation(20.0, 20.0, 0.0, 0.0, 0.0, 0.9, 0.15, 0.1, 0.05)
+        return analyzer._batch_simulation(20.0, 20.0, 0.0, 0.0, 0.0, 0.9, 0.15, 0.1, 0.05)
 
     no_fee, with_fee = savings(0.0), savings(50.0)
     exported = no_fee["simulation_results"]["grid_export_kwh"].sum()

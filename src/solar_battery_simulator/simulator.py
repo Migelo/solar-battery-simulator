@@ -69,7 +69,6 @@ from typing import Any
 
 import numpy as np
 import pandas as pd
-from joblib import Memory
 from tqdm import tqdm
 
 from solar_battery_simulator.data_readers import (
@@ -90,9 +89,6 @@ warnings.filterwarnings("ignore")
 
 # Installed capacity (kWp) of the plant that recorded the bundled production.csv
 DEFAULT_REFERENCE_SOLAR_KW = 640.6
-
-# Initialize joblib memory cache
-memory = Memory(location=".cache", verbose=0)
 
 # What the battery-subsidy capacity ratio (kWh battery per kW) is measured against
 BATTERY_SUBSIDY_BASES = ("solar", "inverter", "sum")
@@ -231,8 +227,7 @@ def _file_fingerprint(path: str) -> str:
 
 def _input_fingerprint(*paths: str | None) -> str:
     """Fingerprint of the input files (production, consumption, optional export prices),
-    part of the batch cache key so that replacing a file under the same name invalidates
-    cached results."""
+    part of the input cache key so that replacing a file under the same name reloads it."""
     return ":".join("none" if p is None else _file_fingerprint(p) for p in paths)
 
 
@@ -1446,7 +1441,9 @@ class PowerFlowSimulator:
     def calculate_ove_spte_cost(self, max_power_by_block: dict[str, float]) -> dict[str, float]:
         """
         Calculate OVE-SPTE cost based on weighted block power usage.
-        Formula: (4 × Block1_max_power + 8 × Block2_max_power) × ove_spte_fee EUR/kW/month
+        The fee (EUR/kW/month) applies to block 1 power in the 4 high-season months and
+        to block 2 power in the other 8, so the annual cost is
+        (4 × Block1_max_power + 8 × Block2_max_power) × ove_spte_fee.
 
         Returns:
             Dict with OVE-SPTE cost details
@@ -1458,9 +1455,9 @@ class PowerFlowSimulator:
         # Calculate weighted power: 4 × Block1 + 8 × Block2
         weighted_power_kw = 4 * max_power_by_block["block_1"] + 8 * max_power_by_block["block_2"]
 
-        # ove_spte_fee is billed per kW per month -> annualize x12
-        monthly_ove_spte_cost = weighted_power_kw * self.ove_spte_fee
-        annual_ove_spte_cost = monthly_ove_spte_cost * 12
+        # The 4 + 8 weights already add up to 12 months
+        annual_ove_spte_cost = weighted_power_kw * self.ove_spte_fee
+        monthly_ove_spte_cost = annual_ove_spte_cost / 12
 
         return {
             "weighted_power_kw": weighted_power_kw,
@@ -1649,9 +1646,7 @@ class PowerFlowSimulator:
         return [detailed_path, summary_path]
 
 
-# Standalone cached function for batch simulations
-@memory.cache
-def _cached_batch_simulation_func(
+def _batch_simulation_func(
     solar_kw: float,
     inverter_kw: float,
     battery_kwh: float,
@@ -1674,20 +1669,15 @@ def _cached_batch_simulation_func(
     max_power_block5: float = 2000.0,
     min_soc_reserve: float = 0.5,
     heating_config_tuple: tuple = None,
-    input_fingerprint: str = "",  # noqa: ARG001 - cache key only
     export_price_file: str | None = None,
     export_price_alignment: str = ALIGN_AUTO,
     export_fee_eur_mwh: float = 0.0,
     reference_solar_kw: float = DEFAULT_REFERENCE_SOLAR_KW,
 ) -> dict[str, Any]:
     """
-    Standalone cached simulation function for batch mode to avoid re-running identical simulations.
+    Run one batch scenario with its console output suppressed.
 
-    Note: heating_config is passed as a tuple for cache hashability.
-    Format: (heating_kwh, start_hour, end_hour) or None
-
-    input_fingerprint is unused in the body; it hashes the input files' contents into the
-    cache key so a file replaced under the same path is not served stale results.
+    heating_config_tuple is (heating_kwh, start_hour, end_hour) or None.
     """
     try:
         # Suppress all output for batch mode (including constructor)
@@ -1753,8 +1743,6 @@ def _cached_batch_simulation_func(
 
         return {
             "simulation_failed": False,
-            # Bump when cost_analysis gains fields so joblib drops older cached results
-            "result_version": 2,
             "cost_analysis": cost_analysis,
             "simulation_results": simulator.simulation_results.copy()
             if simulator.simulation_results is not None
@@ -2010,7 +1998,7 @@ class MultiScenarioAnalyzer:
         print(f"Generated {len(self.scenarios)} scenarios")
         return self.scenarios
 
-    def _cached_batch_simulation(
+    def _batch_simulation(
         self,
         solar_kw: float,
         inverter_kw: float,
@@ -2023,7 +2011,7 @@ class MultiScenarioAnalyzer:
         export_price: float,
     ) -> dict[str, Any]:
         """
-        Cached simulation function for batch mode to avoid re-running identical simulations.
+        Run one batch scenario with this analyzer's shared settings.
 
         Args:
             solar_kw: Solar panel capacity in kW
@@ -2039,7 +2027,7 @@ class MultiScenarioAnalyzer:
         Returns:
             Dictionary with simulation results and cost analysis
         """
-        return _cached_batch_simulation_func(
+        return _batch_simulation_func(
             solar_kw,
             inverter_kw,
             battery_kwh,
@@ -2066,9 +2054,6 @@ class MultiScenarioAnalyzer:
             )
             if self.heating_config
             else None,
-            input_fingerprint=_input_fingerprint(
-                self.production_file, self.consumption_file, self.export_price_file
-            ),
             export_price_file=self.export_price_file,
             export_price_alignment=self.export_price_alignment,
             export_fee_eur_mwh=self.export_fee_eur_mwh,
@@ -2098,8 +2083,7 @@ class MultiScenarioAnalyzer:
             if should_stop is not None and should_stop():
                 print("  Stopped by request")
                 break
-            # Use cached simulation
-            cached_result = self._cached_batch_simulation(
+            result = self._batch_simulation(
                 solar_kw=scenario["solar_panel_power_kw"],
                 inverter_kw=scenario["inverter_power_kw"],
                 battery_kwh=scenario["battery_capacity_kwh"],
@@ -2111,12 +2095,12 @@ class MultiScenarioAnalyzer:
                 export_price=self.export_price,
             )
 
-            if cached_result["simulation_failed"]:
-                print(f"    Simulation failed: {cached_result.get('error', 'Unknown error')}")
+            if result["simulation_failed"]:
+                print(f"    Simulation failed: {result.get('error', 'Unknown error')}")
                 continue
 
-            cost_analysis = cached_result["cost_analysis"]
-            simulation_results = cached_result["simulation_results"]
+            cost_analysis = result["cost_analysis"]
+            simulation_results = result["simulation_results"]
 
             # Calculate equipment costs and ROI
             investment = self.calculate_investment(
@@ -3084,8 +3068,8 @@ class MultiScenarioAnalyzer:
                 return 1e6  # Large penalty for constraint violation
 
             try:
-                # Run simulation using cached function (same inputs batch mode uses)
-                result = _cached_batch_simulation_func(
+                # Run simulation (same function batch mode uses)
+                result = _batch_simulation_func(
                     solar_kw=float(solar_kw),
                     inverter_kw=float(inverter_kw),
                     battery_kwh=float(battery_kwh),
@@ -3113,9 +3097,6 @@ class MultiScenarioAnalyzer:
                     )
                     if self.heating_config
                     else None,
-                    input_fingerprint=_input_fingerprint(
-                        self.production_file, self.consumption_file, self.export_price_file
-                    ),
                     export_price_file=self.export_price_file,
                     export_price_alignment=self.export_price_alignment,
                     export_fee_eur_mwh=self.export_fee_eur_mwh,

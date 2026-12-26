@@ -5,7 +5,6 @@ import datetime as dt
 import pandas as pd
 
 from solar_battery_simulator.simulator import (
-    MultiScenarioAnalyzer,
     PowerFlowSimulator,
     easter_sunday,
     slovenian_holidays,
@@ -68,29 +67,6 @@ def test_2025_holiday_is_off_peak(tmp_path):
     day = sim.df[sim.df["datetime"].dt.date == dt.date(2025, 4, 21)]
     assert day["is_holiday"].all()
     assert not day["is_peak_hour"].any()
-
-
-def test_batch_cache_invalidated_when_file_replaced(tmp_path):
-    """Replacing a data file under the same path must not return cached old results."""
-    prod, cons = _write_day(tmp_path, "2025-03-12", power_kw=2.0)
-    analyzer = MultiScenarioAnalyzer(
-        solar_range=[10],
-        inverter_range=[10],
-        battery_range=[0],
-        production_file=prod,
-        consumption_file=cons,
-    )
-    args = (10.0, 10.0, 0.0, 0.0, 0.0, 0.9, 0.15, 0.10, 0.05)
-    first = analyzer._cached_batch_simulation(*args)
-
-    _write_day(tmp_path, "2025-03-12", power_kw=5.0)  # same path, new contents
-    second = analyzer._cached_batch_simulation(*args)
-
-    assert not first["simulation_failed"] and not second["simulation_failed"]
-    assert (
-        second["simulation_results"]["grid_import_kwh"].sum()
-        > first["simulation_results"]["grid_import_kwh"].sum()
-    )
 
 
 def test_loaded_inputs_reloaded_when_file_replaced(tmp_path):

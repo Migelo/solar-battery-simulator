@@ -39,9 +39,6 @@ hence absolute imports and the `if __name__ in {"__main__", "__mp_main__"}` guar
   `data/production.csv` / `data/consumption.csv`.
 - **Timestamps**: consumption labels are interval *ends*; a midnight label belongs to the previous
   day. Export prices align on interval start = label − 15 min.
-- **Batch cache** (joblib, `_cached_batch_simulation_func`): anything that changes results must be
-  in the key — inputs are fingerprinted by SHA-256, plus reference power, export fee, price file and
-  alignment. Add new parameters to it.
 - **Input cache**: `_load_aligned_inputs` memoizes the parsed, aligned inputs in-process (keyed
   on the same fingerprint) and replays their console output; `load_and_align_data` copies the
   frame, so never mutate the cached one.

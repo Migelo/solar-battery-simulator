@@ -88,7 +88,7 @@ def test_missing_values_dropped():
 
 @pytest.fixture
 def batch_results(minimal_production_csv, minimal_consumption_csv, tmp_path, monkeypatch):
-    monkeypatch.chdir(tmp_path)  # keep the joblib .cache out of the repo
+    monkeypatch.chdir(tmp_path)
     analyzer = MultiScenarioAnalyzer(
         solar_range=[5, 10],
         inverter_range=[5],
