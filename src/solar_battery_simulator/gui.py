@@ -289,6 +289,15 @@ def resolve_network_tariffs(params: dict) -> tuple[dict, dict]:
     )
 
 
+def _show_input_warnings(warnings: list[str]) -> None:
+    """Toast plus a line that stays with the results, e.g. when the input was trimmed."""
+    for warning in warnings:
+        ui.notify(warning, type="warning", multi_line=True, timeout=10000)
+        with ui.row().classes("items-center no-wrap text-warning"):
+            ui.icon("warning")
+            ui.label(warning)
+
+
 async def run_single_simulation(params: dict, results_container, spinner):
     """Run a single scenario simulation in a background thread."""
     spinner.visible = True
@@ -372,6 +381,7 @@ async def run_single_simulation(params: dict, results_container, spinner):
 
         return {
             "cost_analysis": cost_analysis,
+            "input_warnings": sim.input_warnings,
             "transmission_breakdown": transmission_breakdown,
             "ove_spte": ove_spte,
             "chart_options": chart_options,
@@ -398,6 +408,7 @@ async def run_single_simulation(params: dict, results_container, spinner):
 
     with results_container:
         ui.label("Results").classes("text-h5 q-mt-md")
+        _show_input_warnings(result["input_warnings"])
 
         # Summary cards
         with ui.row().classes("q-gutter-md q-mt-sm"):
@@ -1262,6 +1273,7 @@ async def run_batch_analysis(
             "comparison_df": comparison_df,
             "table_rows": comparison_table_rows(comparison_df),
             "n_scenarios": len(analyzer.results),
+            "input_warnings": analyzer.input_warnings,
             "params": dict(params),
         }
 
@@ -1288,6 +1300,7 @@ async def run_batch_analysis(
 
     with results_container:
         ui.label(f"Batch Results — {result['n_scenarios']} scenarios").classes("text-h5 q-mt-md")
+        _show_input_warnings(result["input_warnings"])
 
         # Heatmaps: interactive, each with PNG / CSV download
         with ui.tabs().classes("q-mt-md") as tabs:

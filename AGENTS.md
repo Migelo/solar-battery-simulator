@@ -39,6 +39,15 @@ hence absolute imports and the `if __name__ in {"__main__", "__mp_main__"}` guar
   `data/production.csv` / `data/consumption.csv`.
 - **Timestamps**: consumption labels are interval *ends*; a midnight label belongs to the previous
   day. Export prices align on interval start = label − 15 min.
+- **One year of input**: longer consumption data is trimmed to its latest 12 months (shorter is
+  fine). Production must be a full year (>= 35040 rows, otherwise rejected); exactly 35136 rows is
+  a leap-year profile, other longer files are cut to 35040. Trim warnings are in `input_warnings`
+  (batch mode suppresses stdout, so they are passed back as data). `tests/conftest.py` has
+  `write_full_year_production` for tests.
+- **Production alignment**: the production file starts 1 Jan 00:00 CET (UTC+1, no DST) and is
+  matched by month/day/time of each interval start, not by row (`production_for_consumption`);
+  29 Feb reuses 28 Feb unless the profile has it. Labels are localized to Europe/Ljubljana
+  *before* subtracting 15 min, so intervals next to a clock change land correctly.
 - **Input cache**: `_load_aligned_inputs` memoizes the parsed, aligned inputs in-process (keyed
   on the same fingerprint) and replays their console output; `load_and_align_data` copies the
   frame, so never mutate the cached one.

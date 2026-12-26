@@ -17,9 +17,18 @@ from solar_battery_simulator.simulator import PowerFlowSimulator
 pytest_plugins = ["nicegui.testing.user_plugin"]
 
 
+def write_full_year_production(path, daily_solar_kw):
+    """Write the full-year production profile the simulator requires, one day repeated."""
+    solar = np.tile(np.asarray(daily_solar_kw, dtype=float), 365)
+    pd.DataFrame({"timestamp_id": range(1, len(solar) + 1), "solar_power_kw": solar}).to_csv(
+        path, index=False
+    )
+    return path
+
+
 @pytest.fixture
 def minimal_production_csv(tmp_path):
-    """Create minimal production CSV with 96 intervals (1 day)."""
+    """Create a full-year production CSV repeating one simple day."""
     # Simulate a day of solar production (peak at noon)
     hours = np.arange(96) / 4  # 0, 0.25, 0.5, ... 23.75
     # Simple solar curve: 0 at night, peak at noon
@@ -27,11 +36,7 @@ def minimal_production_csv(tmp_path):
     solar_kw[hours < 6] = 0
     solar_kw[hours >= 18] = 0
 
-    df = pd.DataFrame({"timestamp_id": range(1, 97), "solar_power_kw": solar_kw})
-
-    path = tmp_path / "production.csv"
-    df.to_csv(path, index=False)
-    return path
+    return write_full_year_production(tmp_path / "production.csv", solar_kw)
 
 
 @pytest.fixture
@@ -80,17 +85,12 @@ def winter_consumption_csv(tmp_path):
 @pytest.fixture
 def winter_production_csv(tmp_path):
     """Create matching production CSV for winter tests."""
-    n_intervals = 96 * 4
-    hours = np.tile(np.arange(96) / 4, 4)
+    hours = np.arange(96) / 4
     solar_kw = np.maximum(0, 10 * np.sin((hours - 6) * np.pi / 12))
     solar_kw[hours < 6] = 0
     solar_kw[hours >= 18] = 0
 
-    df = pd.DataFrame({"timestamp_id": range(1, n_intervals + 1), "solar_power_kw": solar_kw})
-
-    path = tmp_path / "production.csv"
-    df.to_csv(path, index=False)
-    return path
+    return write_full_year_production(tmp_path / "production.csv", solar_kw)
 
 
 @pytest.fixture
@@ -149,6 +149,4 @@ def sunny_production_csv(tmp_path):
     """Production at baseline scale (640.6 kW peak) so a 20 kW system exports at midday."""
     hours = np.arange(96) / 4
     solar = np.clip(np.sin((hours - 6) * np.pi / 12), 0, None) * 640.6
-    path = tmp_path / "sunny_production.csv"
-    pd.DataFrame({"timestamp_id": range(1, 97), "solar_power_kw": solar}).to_csv(path, index=False)
-    return path
+    return write_full_year_production(tmp_path / "sunny_production.csv", solar)

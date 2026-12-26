@@ -71,6 +71,17 @@ def production_frame() -> pd.DataFrame:
     return pd.DataFrame({"Time stamp": range(1, N + 1), "System power generated | (kW)": PROD_KW})
 
 
+def full_year_production_frame() -> pd.DataFrame:
+    """What the simulator requires (the reader itself takes any length)."""
+    rows = 365 * 96
+    return pd.DataFrame(
+        {
+            "Time stamp": range(1, rows + 1),
+            "System power generated | (kW)": np.resize(PROD_KW, rows),
+        }
+    )
+
+
 def write_xlsx(path: Path, df: pd.DataFrame, sheet: str = "Sheet1", legend: bool = False):
     with pd.ExcelWriter(path, engine="openpyxl") as writer:
         df.to_excel(writer, sheet_name=sheet, index=False)
@@ -368,8 +379,10 @@ def _run(production_file, consumption_file):
 
 class TestSimulatorIntegration:
     def test_excel_inputs_match_csv_inputs(self, tmp_path):
+        prod = full_year_production_frame()
         prod_csv = tmp_path / "production.csv"
-        production_frame().to_csv(prod_csv, index=False)
+        prod.to_csv(prod_csv, index=False)
+        prod_xlsx = write_xlsx(tmp_path / "production.xlsx", prod)
         cons_csv = tmp_path / "consumption.csv"
         smart_meter_frame().to_csv(cons_csv, index=False)
         cons_xlsx = write_xlsx(
@@ -377,13 +390,15 @@ class TestSimulatorIntegration:
         )
 
         from_csv = _run(prod_csv, cons_csv)
-        from_excel = _run(FIXTURES / "production.xls", cons_xlsx)
+        from_excel = _run(prod_xlsx, cons_xlsx)
 
         pd.testing.assert_frame_equal(from_csv.df, from_excel.df)
         pd.testing.assert_frame_equal(from_csv.simulation_results, from_excel.simulation_results)
 
-    def test_smart_meter_data_flows_into_simulation(self):
-        sim = _run(FIXTURES / "production.xls", FIXTURES / "smart_meter.xls")
+    def test_smart_meter_data_flows_into_simulation(self, tmp_path):
+        prod_csv = tmp_path / "production.csv"
+        full_year_production_frame().to_csv(prod_csv, index=False)
+        sim = _run(prod_csv, FIXTURES / "smart_meter.xls")
         assert len(sim.df) == N
         np.testing.assert_allclose(sim.df["consumption_kwh"], SM_ENERGY)
         assert (sim.df["transmission_block"] == 4).all()

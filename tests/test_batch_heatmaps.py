@@ -240,3 +240,22 @@ async def test_rerun_keeps_selected_heatmap_tab(
 
     second = await run_batch(previous=first)
     assert gui._tab_name(second.value) == "NPV"
+
+
+async def test_trimmed_input_is_reported_in_the_gui(
+    user, minimal_production_csv, minimal_consumption_csv, tmp_path, monkeypatch
+):
+    from solar_battery_simulator import gui
+
+    consumption = pd.read_csv(minimal_consumption_csv)
+    old = consumption.copy()
+    old.iloc[:, 0] = old.iloc[:, 0].str.replace("2024", "2022")
+    pd.concat([old, consumption]).to_csv(tmp_path / "consumption.csv", index=False)
+    (tmp_path / "production.csv").write_bytes(minimal_production_csv.read_bytes())
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(gui, "_find_data_file", lambda name: str(tmp_path / name))
+
+    await user.open("/")
+    user.find("Single Scenario").click()
+    user.find("Run Simulation").click()
+    await user.should_see("covers more than one year", retries=60)

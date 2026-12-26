@@ -83,6 +83,9 @@ from solar_battery_simulator.data_readers import (
     load_export_prices,
     load_network_tariffs,
     load_production,
+    production_for_consumption,
+    trim_consumption_to_one_year,
+    trim_production_to_one_year,
 )
 
 warnings.filterwarnings("ignore")
@@ -312,24 +315,19 @@ def _build_aligned_inputs(
     production_df = load_production(production_file)
     consumption_df = load_consumption(consumption_file)
 
-    # Files ship with different lengths (leap-year consumption vs non-leap
-    # production). Align positionally on the head; warn so the dropped tail
-    # day is visible instead of silent.
-    if len(production_df) != len(consumption_df):
-        print(
-            f"Warning: production has {len(production_df)} intervals, "
-            f"consumption has {len(consumption_df)} — truncating to "
-            f"{min(len(production_df), len(consumption_df))}."
-        )
-    min_records = min(len(production_df), len(consumption_df))
-    production_df = production_df.iloc[:min_records].copy()
-    consumption_df = consumption_df.iloc[:min_records].copy()
+    production_df, production_warning = trim_production_to_one_year(production_df)
+    consumption_df, consumption_warning = trim_consumption_to_one_year(consumption_df)
+    input_warnings = [w for w in (consumption_warning, production_warning) if w]
+    for warning in input_warnings:
+        print(f"Warning: {warning}")
 
-    # Create aligned dataset
+    # Create aligned dataset; production is matched by date, not by row position
     df = pd.DataFrame(
         {
             "datetime": consumption_df["datetime"],
-            "baseline_solar_kw": production_df["solar_power_kw"],
+            "baseline_solar_kw": production_for_consumption(
+                production_df["solar_power_kw"], consumption_df["datetime"]
+            ),
             "consumption_kwh": consumption_df["consumption_kwh"],
             "consumption_kw": consumption_df["consumption_kw"],
             "transmission_block": consumption_df["transmission_block"],
@@ -360,6 +358,7 @@ def _build_aligned_inputs(
         (df["hour"] >= 6) & (df["hour"] < 22) & (df["weekday"] < 5) & (~df["is_holiday"])
     )
 
+    df.attrs["input_warnings"] = input_warnings
     return df
 
 
@@ -602,12 +601,14 @@ class PowerFlowSimulator:
 
         This method loads solar generation data from the production file and electricity
         consumption data from the consumption file, processes them into a consistent format,
-        and aligns them by timestamp for simulation use.
+        and matches production to each consumption interval by month, day and time.
 
         Input File Requirements:
             production.csv format:
-                - Column 1: timestamp_id (sequential identifier)
+                - Column 1: timestamp_id (sequential identifier, not used for alignment)
                 - Column 2: solar_power_kw (instantaneous power in kW)
+                A full-year profile: one row per 15 minutes from 1 January 00:00 in
+                CET standard time (UTC+1, no DST), at least 35040 rows.
 
             consumption.csv format:
                 - Column 1: datetime (format: 'DD. MM. YYYY HH:MM:SS')
@@ -619,8 +620,10 @@ class PowerFlowSimulator:
         Processing Steps:
             1. Load both CSV files and standardize column names
             2. Parse consumption datetime strings to pandas datetime objects
-            3. Ensure both datasets have same number of records (use minimum)
-            4. Create aligned DataFrame with consistent time indexing
+            3. Keep the latest 12 months of consumption (shorter is allowed)
+            4. Take the production of the same month/day/time as each consumption interval
+               start (label - 15 min, local time converted to CET); 29 February reuses
+               28 February unless the production profile has it
             5. Add time-based features (hour, weekday, month, peak hour flags)
 
         Side Effects:
@@ -630,7 +633,8 @@ class PowerFlowSimulator:
         Raises:
             FileNotFoundError: If either input file is not found
             ValueError: If a file type is unsupported, the layout is unrecognised,
-                or timestamps/values/blocks fail to parse (see data_readers)
+                or timestamps/values/blocks fail to parse (see data_readers), or the
+                production file is shorter than a full year
 
         Notes:
             - Data is expected to be in 15-minute intervals
@@ -652,6 +656,7 @@ class PowerFlowSimulator:
         )
         print(load_log, end="")
         self.df = aligned.copy()
+        self.input_warnings: list[str] = list(aligned.attrs["input_warnings"])
 
         print(
             f"Loaded {len(self.df)} data points from {self.df['datetime'].min()} to {self.df['datetime'].max()}"
@@ -1744,6 +1749,7 @@ def _batch_simulation_func(
         return {
             "simulation_failed": False,
             "cost_analysis": cost_analysis,
+            "input_warnings": simulator.input_warnings,
             "simulation_results": simulator.simulation_results.copy()
             if simulator.simulation_results is not None
             else None,
@@ -2060,6 +2066,11 @@ class MultiScenarioAnalyzer:
             reference_solar_kw=self.reference_solar_kw,
         )
 
+    def _check_inputs(self) -> None:
+        """Raise on unusable inputs: scenarios would only report them as failed runs."""
+        paths = (self.production_file, self.consumption_file, self.export_price_file)
+        _load_aligned_inputs(*paths, "SI", self.export_price_alignment, _input_fingerprint(*paths))
+
     def run_all_scenarios(
         self, should_stop: Callable[[], bool] | None = None
     ) -> list[dict[str, Any]]:
@@ -2068,11 +2079,13 @@ class MultiScenarioAnalyzer:
         ``should_stop`` is checked before each scenario; when it returns True the loop ends
         early and the results gathered so far are kept.
         """
+        self._check_inputs()
         if not self.scenarios:
             self.generate_scenarios()
 
         print(f"\nRunning {len(self.scenarios)} simulations...")
         self.results = []
+        self.input_warnings: list[str] = []
 
         for scenario in tqdm(
             self.scenarios,
@@ -2099,6 +2112,7 @@ class MultiScenarioAnalyzer:
                 print(f"    Simulation failed: {result.get('error', 'Unknown error')}")
                 continue
 
+            self.input_warnings = result["input_warnings"]
             cost_analysis = result["cost_analysis"]
             simulation_results = result["simulation_results"]
 
@@ -2178,6 +2192,8 @@ class MultiScenarioAnalyzer:
             self.results.append(result)
 
         print(f"\nCompleted all {len(self.scenarios)} simulations!")
+        for warning in self.input_warnings:  # scenario output is suppressed, so repeat here
+            print(f"Warning: {warning}")
         return self.results
 
     def create_comparison_summary(
@@ -3022,6 +3038,7 @@ class MultiScenarioAnalyzer:
         print(f"  - Polish with L-BFGS-B: {polish}")
 
         # Track function evaluations for progress
+        self._check_inputs()
         self._eval_count = 0
         self._best_npv = -np.inf
         self._best_config = None
@@ -3107,6 +3124,7 @@ class MultiScenarioAnalyzer:
                     return 1e6  # Penalty for failed simulation
 
                 # Calculate NPV (same logic as in run_all_scenarios)
+                self.input_warnings = result["input_warnings"]
                 cost_analysis = result["cost_analysis"]
                 annual_savings = cost_analysis["savings_vs_baseline"]
 
@@ -3191,6 +3209,8 @@ class MultiScenarioAnalyzer:
             print(f"⚠ Optimization terminated: {result.message}")
 
         print(f"Total function evaluations: {result.nfev}")
+        for warning in getattr(self, "input_warnings", []):
+            print(f"Warning: {warning}")
         print(f"Iterations: {result.nit}")
 
         # Extract optimal solution
@@ -3908,6 +3928,10 @@ def main():
     args = parser.parse_args()
     if tariff_error := _manual_tariff_flags_error(args):
         parser.error(tariff_error)
+    try:
+        trim_production_to_one_year(load_production(args.production_file))
+    except (OSError, ValueError) as exc:
+        raise SystemExit(f"Error: {exc}") from exc
     if args.npv_years < 1:
         parser.error("--npv-years must be at least 1")
     if args.loan_years > args.npv_years:
