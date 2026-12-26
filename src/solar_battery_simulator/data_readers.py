@@ -6,11 +6,14 @@ Consumption files are accepted in two layouts, detected from the header:
 
 * **Smart-meter export** — the 15-minute export from the Slovenian distribution
   portal (columns ``Časovna značka``, ``Energija A+``, ``P+ Prejeta delovna moč``,
-  ``Blok``, ...). In XLSX exports the data is on the first sheet; the second
+  ...). In XLSX exports the data is on the first sheet; the second
   (``Šifrant``) sheet is a legend and is ignored.
 * **Legacy** — the original ``consumption.csv`` layout, read positionally:
-  timestamp (``D. M. YYYY HH:MM:SS``), energy kWh, power kW, transmission block,
-  and an optional trailing empty column.
+  timestamp (``D. M. YYYY HH:MM:SS``), energy kWh, power kW. Further columns are
+  ignored.
+
+A transmission block column (``Blok``) may be present but is not read: the time blocks
+follow from the timestamps (see ``time_blocks``).
 
 Production files are read positionally: an interval id column followed by the
 baseline solar power in kW. For the simulation they must be a full-year profile:
@@ -37,13 +40,12 @@ LEGACY_DATETIME_FORMAT = "%d. %m. %Y %H:%M:%S"
 _SM_TIMESTAMP = "časovna značka"
 _SM_ENERGY = "energija a+"
 _SM_POWER = "p+ prejeta delovna moč"
-_SM_BLOCK = "blok"
 
 # Encodings tried in order for CSV files. cp1250 covers CSVs re-saved by a
 # Slovenian-locale Excel; latin-1 is last because it never fails to decode.
 _CSV_ENCODINGS = ("utf-8-sig", "cp1250", "latin-1")
 
-CONSUMPTION_COLUMNS = ["datetime", "consumption_kwh", "consumption_kw", "transmission_block"]
+CONSUMPTION_COLUMNS = ["datetime", "consumption_kwh", "consumption_kw"]
 
 
 def _norm(name: object) -> str:
@@ -152,13 +154,13 @@ def _validate_blocks(blocks: pd.Series, path: Path) -> pd.Series:
 def detect_consumption_format(df: pd.DataFrame) -> str:
     """Return ``"smart_meter"`` or ``"legacy"`` for a consumption table."""
     names = {_norm(c) for c in df.columns}
-    if {_SM_TIMESTAMP, _SM_ENERGY, _SM_BLOCK} <= names:
+    if {_SM_TIMESTAMP, _SM_ENERGY} <= names:
         return "smart_meter"
-    if len(df.columns) >= 4:
+    if len(df.columns) >= 3:
         return "legacy"
     raise ValueError(
         "Unrecognised consumption file layout: expected a smart-meter export "
-        f"('Časovna značka', 'Energija A+', 'Blok', ...) or the legacy 4-column "
+        f"('Časovna značka', 'Energija A+', ...) or the legacy 3-column "
         f"layout, got columns {list(df.columns)}"
     )
 
@@ -167,8 +169,8 @@ def load_consumption(path: str | Path) -> pd.DataFrame:
     """Load a consumption file into the simulator's standard columns.
 
     Returns:
-        DataFrame with ``datetime``, ``consumption_kwh``, ``consumption_kw`` and
-        ``transmission_block`` (int 1-5), one row per 15-minute interval.
+        DataFrame with ``datetime``, ``consumption_kwh`` and ``consumption_kw``,
+        one row per 15-minute interval.
     """
     path = Path(path)
     df = read_table(path)
@@ -186,22 +188,16 @@ def load_consumption(path: str | Path) -> pd.DataFrame:
                 "datetime": _to_datetime(df[cols[_SM_TIMESTAMP]], path),
                 "consumption_kwh": energy,
                 "consumption_kw": power,
-                "transmission_block": _validate_blocks(
-                    _to_numeric(df[cols[_SM_BLOCK]], cols[_SM_BLOCK], path), path
-                ),
             }
         )
     else:
-        raw = df.iloc[:, :4]
+        raw = df.iloc[:, :3]
         names = list(raw.columns)
         out = pd.DataFrame(
             {
                 "datetime": _to_datetime(raw.iloc[:, 0], path, LEGACY_DATETIME_FORMAT),
                 "consumption_kwh": _to_numeric(raw.iloc[:, 1], str(names[1]), path),
                 "consumption_kw": _to_numeric(raw.iloc[:, 2], str(names[2]), path),
-                "transmission_block": _validate_blocks(
-                    _to_numeric(raw.iloc[:, 3], str(names[3]), path), path
-                ),
             }
         )
 
@@ -263,15 +259,8 @@ def trim_production_to_one_year(df: pd.DataFrame) -> tuple[pd.DataFrame, str | N
     return kept, warning
 
 
-def production_for_consumption(solar_kw: pd.Series, interval_ends: pd.Series) -> np.ndarray:
-    """Production for each consumption interval, matched by month, day and time of day.
-
-    Args:
-        solar_kw: Full-year profile from 1 January 00:00 CET (35040 or 35136 values).
-        interval_ends: Consumption labels: interval ends in local time (with DST).
-
-    A 29 February without one in the profile reuses 28 February.
-    """
+def interval_starts(interval_ends: pd.Series) -> pd.Series:
+    """Start (tz-aware local time) of each 15-minute interval labelled by its end."""
     # The repeated autumn hour: the first occurrence of a label is summer time.
     # (ambiguous="infer" raises on gappy or unordered data.) A nonexistent spring
     # label is read as winter time.
@@ -281,7 +270,20 @@ def production_for_consumption(solar_kw: pd.Series, interval_ends: pd.Series) ->
         nonexistent=pd.Timedelta(hours=1),
     )
     # Subtract after localizing, so the interval before a clock change stays right
-    start = ends.dt.tz_convert(PRODUCTION_TIMEZONE) - pd.Timedelta(minutes=15)
+    starts: pd.Series = ends - pd.Timedelta(minutes=15)
+    return starts
+
+
+def production_for_consumption(solar_kw: pd.Series, interval_ends: pd.Series) -> np.ndarray:
+    """Production for each consumption interval, matched by month, day and time of day.
+
+    Args:
+        solar_kw: Full-year profile from 1 January 00:00 CET (35040 or 35136 values).
+        interval_ends: Consumption labels: interval ends in local time (with DST).
+
+    A 29 February without one in the profile reuses 28 February.
+    """
+    start = interval_starts(interval_ends).dt.tz_convert(PRODUCTION_TIMEZONE)
 
     month = start.dt.month.to_numpy()
     day = start.dt.day.to_numpy()
@@ -531,6 +533,8 @@ _TARIFF_GROUP = "skupina"
 _TARIFF_BLOCK = "blok"
 _TARIFF_POWER = "moč"
 _TARIFF_ENERGY = "energij"
+# Optional block 1 power rates that differ by part of the high season (matched by column name)
+_TARIFF_SEASON_PARTS = {"block1_jan_feb": "januar", "block1_nov_dec": "november"}
 
 
 def _col_containing(df: pd.DataFrame, fragment: str) -> str | None:
@@ -544,31 +548,48 @@ def load_network_tariffs(path: str | Path) -> dict[str, dict[str, dict[str, floa
     ``Tarifna postavka za moč [EUR/kW/mesec]``, ``Tarifna postavka za energijo
     [EUR/kWh]``), else read positionally in that order. Decimal commas are accepted.
 
+    Two optional columns, named with ``januar`` and ``november``, give block 1 its own
+    power rate in January-February and November-December. They are filled on block 1
+    rows only; a blank cell or a missing column means the ordinary power rate applies.
+
     Returns ``{group: {"transmission_costs": {"block1": EUR/kWh, ...},
     "monthly_power_fees": {"block1": EUR/kW/month, ...}}}`` with groups in file order.
+    ``monthly_power_fees`` also has ``block1_jan_feb`` / ``block1_nov_dec`` when given.
 
     Raises:
         ValueError: If a group does not list all five blocks exactly once.
     """
     path = Path(path)
     df = read_table(path)
+    season_cols = {
+        key: column
+        for key, fragment in _TARIFF_SEASON_PARTS.items()
+        if (column := _col_containing(df, fragment)) is not None
+    }
+    base = df.drop(columns=list(season_cols.values()))
     named = [
-        _col_containing(df, f)
+        _col_containing(base, f)
         for f in (_TARIFF_GROUP, _TARIFF_BLOCK, _TARIFF_POWER, _TARIFF_ENERGY)
     ]
     if None in named or len(set(named)) < 4:
-        if len(df.columns) < 4:
+        if len(base.columns) < 4:
             raise ValueError(
                 f"{path.name}: expected columns user group, time block, power rate, "
                 f"energy rate; got {list(df.columns)}"
             )
-        named = list(df.columns[:4])
+        named = list(base.columns[:4])
     group_col, block_col, power_col, energy_col = (str(c) for c in named)
 
     groups = df[group_col].astype(str).str.strip().str.removesuffix(".0")
     blocks = _validate_blocks(_to_numeric(df[block_col], block_col, path), path)
     power = _to_numeric(df[power_col], power_col, path)
     energy = _to_numeric(df[energy_col], energy_col, path)
+    season_rates: dict[str, pd.Series] = {}
+    for key, column in season_cols.items():
+        given = df[column].notna() & (df[column].astype(str).str.strip() != "")
+        if (blocks[given] != 1).any():
+            raise ValueError(f"{path.name}: column {column!r} applies to block 1 only")
+        season_rates[key] = _to_numeric(df.loc[given, column], column, path)
 
     tariffs: dict[str, dict[str, dict[str, float]]] = {}
     for group in dict.fromkeys(groups):
@@ -587,4 +608,7 @@ def load_network_tariffs(path: str | Path) -> dict[str, dict[str, dict[str, floa
                 f"block{b}": float(v) for b, v in zip(group_blocks, power[mask], strict=True)
             },
         }
+        for key, rates in season_rates.items():
+            for value in rates[mask[rates.index]]:
+                tariffs[group]["monthly_power_fees"][key] = float(value)
     return tariffs

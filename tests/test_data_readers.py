@@ -14,6 +14,7 @@ from solar_battery_simulator.data_readers import (
     read_table,
 )
 from solar_battery_simulator.simulator import PowerFlowSimulator
+from solar_battery_simulator.time_blocks import transmission_blocks
 
 FIXTURES = Path(__file__).parent / "fixtures"
 
@@ -97,7 +98,6 @@ def assert_smart_meter_result(df: pd.DataFrame) -> None:
         "datetime",
         "consumption_kwh",
         "consumption_kw",
-        "transmission_block",
     ]
     assert len(df) == N
     pd.testing.assert_series_equal(
@@ -105,8 +105,6 @@ def assert_smart_meter_result(df: pd.DataFrame) -> None:
     )
     np.testing.assert_allclose(df["consumption_kwh"], SM_ENERGY)
     np.testing.assert_allclose(df["consumption_kw"], SM_ENERGY * 4)
-    assert df["transmission_block"].tolist() == [4] * N
-    assert df["transmission_block"].dtype.kind == "i"
 
 
 def assert_legacy_result(df: pd.DataFrame) -> None:
@@ -114,7 +112,7 @@ def assert_legacy_result(df: pd.DataFrame) -> None:
     assert df["datetime"].tolist() == list(LEGACY_TIMES)
     np.testing.assert_allclose(df["consumption_kwh"], LEGACY_ENERGY)
     np.testing.assert_allclose(df["consumption_kw"], LEGACY_ENERGY * 4)
-    assert df["transmission_block"].tolist() == [3] * N
+    assert list(df.columns) == ["datetime", "consumption_kwh", "consumption_kw"]
 
 
 # ---------------------------------------------------------------------------
@@ -275,13 +273,17 @@ class TestSmartMeterConsumption:
         with pytest.raises(ValueError, match="timestamp"):
             load_consumption(path)
 
-    def test_invalid_block_raises(self, tmp_path):
+    @pytest.mark.parametrize("block", [None, 6, "x"])
+    def test_block_column_is_not_read(self, tmp_path, block):
+        """Missing or even nonsense block numbers don't matter."""
         df = smart_meter_frame()
-        df.loc[0, "Blok"] = 6
+        if block is None:
+            df = df.drop(columns=["Blok", "Blok za dogovorjeno moč"])
+        else:
+            df["Blok"] = block
         path = tmp_path / "sm.csv"
         df.to_csv(path, index=False)
-        with pytest.raises(ValueError, match=r"block must be 1-5, found \[6\]"):
-            load_consumption(path)
+        assert_smart_meter_result(load_consumption(path))
 
 
 # ---------------------------------------------------------------------------
@@ -307,6 +309,11 @@ class TestLegacyConsumption:
 
     def test_xls(self):
         assert_legacy_result(load_consumption(FIXTURES / "legacy_consumption.xls"))
+
+    def test_without_block_column(self, tmp_path):
+        path = tmp_path / "consumption.csv"
+        legacy_frame().drop(columns=["Transmission fee block"]).to_csv(path, index=False)
+        assert_legacy_result(load_consumption(path))
 
     def test_wrong_timestamp_format_raises(self, tmp_path):
         df = legacy_frame()
@@ -401,4 +408,6 @@ class TestSimulatorIntegration:
         sim = _run(prod_csv, FIXTURES / "smart_meter.xls")
         assert len(sim.df) == N
         np.testing.assert_allclose(sim.df["consumption_kwh"], SM_ENERGY)
-        assert (sim.df["transmission_block"] == 4).all()
+        np.testing.assert_array_equal(
+            sim.df["transmission_block"], transmission_blocks(sim.df["datetime"])
+        )

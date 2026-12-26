@@ -57,6 +57,14 @@ uv run solar-sim --batch-mode \
 - `--heating-start-hour`: Daily heating start hour (default: 7)
 - `--heating-end-hour`: Daily heating end hour, 0=midnight (default: 0)
 
+### Network Tariffs
+The 2027 network charges are the default; time blocks come from the timestamps (see the README).
+```bash
+uv run solar-sim --tariff-group 1
+# draft per-kWh OVE-SPTE contribution (not adopted)
+uv run solar-sim --ove-spte-per-kwh
+```
+
 ## Help
 ```bash
 uv run solar-sim --help

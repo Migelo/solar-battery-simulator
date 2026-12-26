@@ -7,9 +7,8 @@ from conftest import write_full_year_production
 
 from solar_battery_simulator.simulator import (
     PowerFlowSimulator,
-    easter_sunday,
-    slovenian_holidays,
 )
+from solar_battery_simulator.time_blocks import easter_sunday, slovenian_holidays
 
 
 def test_easter_sunday_known_dates():

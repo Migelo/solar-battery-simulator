@@ -10,6 +10,7 @@ src/solar_battery_simulator/  package (installed editable by uv; absolute import
   gui.py           NiceGUI app            -> uv run solar-gui
   simulator.py     engine + CLI           -> uv run solar-sim
   data_readers.py  CSV/XLSX/XLS input, network tariffs
+  time_blocks.py   tariff time blocks from timestamps, Slovenian work-free days
   price_cache.py   SI day-ahead price cache -> uv run solar-price-cache
   hupx_prices.py   HUPX API fetcher       -> uv run solar-hupx-prices
   cenikOmreznin.csv  default network tariffs (BUNDLED_TARIFF_FILE)
@@ -55,7 +56,11 @@ hence absolute imports and the `if __name__ in {"__main__", "__mp_main__"}` guar
   (1 %) stays on gross. `loan_years <= 0` = cash at year 0. NPV horizon is `npv_years`
   (default 20, result column `npv`); `loan_years > npv_years` is rejected (engine, CLI) or
   capped (GUI), so no debt outlives the horizon.
-- **Tariffs**: 5 blocks, high season Nov–Mar; OVE-SPTE = `4 × Block1_max + 8 × Block2_max`.
+- **Tariffs** (2027): 5 blocks, high season Nov–Feb. Blocks come from the timestamps
+  (`time_blocks.py`, decided by the interval start), never from the consumption file. Block 1 has
+  its own Jan–Feb / Nov–Dec power rates (`block1_jan_feb`, `block1_nov_dec`; optional tariff
+  file columns). OVE-SPTE = `4 × Block1_max + 8 × Block2_max` per kW, or per imported kWh with
+  the off-by-default draft toggle (`ove_spte_per_kwh`).
   `--transmission-block*`/`--power-fee-block*` require `--tariff-group manual`.
 - **GUI**: one shared sidebar `inputs` dict for both tabs (`_only_on()` hides tab-specific
   sections); simulations run in `asyncio.to_thread`; all plots are `ui.echart` (no matplotlib in
