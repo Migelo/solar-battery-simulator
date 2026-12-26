@@ -3,6 +3,7 @@
 import datetime as dt
 
 import pandas as pd
+from conftest import write_full_year_production
 
 from solar_battery_simulator.simulator import (
     PowerFlowSimulator,
@@ -43,7 +44,7 @@ def test_slovenian_holidays_2025():
 def _write_day(tmp_path, day: str, power_kw: float = 2.0):
     """Write one day of production + consumption for the given date."""
     prod = tmp_path / "production.csv"
-    pd.DataFrame({"id": range(1, 97), "solar_power_kw": [0.0] * 96}).to_csv(prod, index=False)
+    write_full_year_production(prod, [0.0] * 96)
     cons = tmp_path / "consumption.csv"
     pd.DataFrame(
         {
@@ -100,9 +101,9 @@ def test_cached_inputs_not_mutated_by_heating_load(tmp_path):
 
 
 def test_load_warnings_repeat_on_cached_loads(tmp_path, capsys):
-    """Loader output (e.g. the length-mismatch warning) is printed on every load."""
+    """Loader output (e.g. the trim warning) is printed on every load."""
     prod, cons = _write_day(tmp_path, "2025-03-12")
-    pd.DataFrame({"id": range(1, 98), "solar_power_kw": [0.0] * 97}).to_csv(prod, index=False)
+    write_full_year_production(prod, [0.0] * 97)
     for _ in range(2):
         PowerFlowSimulator(production_file=prod, consumption_file=cons).load_and_align_data()
-    assert capsys.readouterr().out.count("Warning: production has 97 intervals") == 2
+    assert capsys.readouterr().out.count("Warning: Production data is longer") == 2

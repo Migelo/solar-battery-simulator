@@ -13,12 +13,14 @@ Consumption files are accepted in two layouts, detected from the header:
   and an optional trailing empty column.
 
 Production files are read positionally: an interval id column followed by the
-baseline solar power in kW.
+baseline solar power in kW. For the simulation they must be a full-year profile:
+one row per 15 minutes from 1 January 00:00 in CET standard time (UTC+1, no DST).
 """
 
 from __future__ import annotations
 
 import csv
+import datetime
 import unicodedata
 from pathlib import Path
 
@@ -204,6 +206,94 @@ def load_consumption(path: str | Path) -> pd.DataFrame:
         )
 
     return out.reset_index(drop=True)
+
+
+# 15-minute intervals in a production profile
+INTERVALS_PER_YEAR = 365 * 96
+INTERVALS_PER_LEAP_YEAR = 366 * 96
+
+# Consumption labels are local wall-clock time; production is CET all year
+CONSUMPTION_TIMEZONE = "Europe/Ljubljana"
+PRODUCTION_TIMEZONE = datetime.timezone(datetime.timedelta(hours=1))
+
+
+def trim_consumption_to_one_year(df: pd.DataFrame) -> tuple[pd.DataFrame, str | None]:
+    """Keep the latest 12 months of a consumption frame.
+
+    Returns:
+        The (possibly trimmed) frame and a warning for the user, or None if nothing was cut.
+    """
+    start_after = df["datetime"].max() - pd.DateOffset(years=1)
+    keep = df["datetime"] > start_after  # labels are interval ends
+    if keep.all():
+        return df, None
+    kept = df[keep].reset_index(drop=True)
+    warning = (
+        f"Consumption data covers more than one year: only the latest 12 months are used "
+        f"({kept['datetime'].min():%d.%m.%Y %H:%M} to {kept['datetime'].max():%d.%m.%Y %H:%M}), "
+        f"{len(df) - len(kept)} older intervals are ignored."
+    )
+    return kept, warning
+
+
+def trim_production_to_one_year(df: pd.DataFrame) -> tuple[pd.DataFrame, str | None]:
+    """Cut a production profile (it has no timestamps) to its first year.
+
+    Exactly 366 days of rows is a leap-year profile and is kept whole; any other
+    longer file is cut to its first 365 days.
+
+    Returns:
+        The (possibly trimmed) frame and a warning for the user, or None if nothing was cut.
+
+    Raises:
+        ValueError: If the profile is shorter than a full year.
+    """
+    if len(df) < INTERVALS_PER_YEAR:
+        raise ValueError(
+            f"Production data must cover a full year: at least {INTERVALS_PER_YEAR} rows of "
+            f"15 minutes starting 1 January 00:00 CET, got {len(df)}."
+        )
+    if len(df) in (INTERVALS_PER_YEAR, INTERVALS_PER_LEAP_YEAR):
+        return df, None
+    kept = df.iloc[:INTERVALS_PER_YEAR]
+    warning = (
+        f"Production data is longer than one year: only the first 365 days are used, "
+        f"{len(df) - len(kept)} later intervals are ignored."
+    )
+    return kept, warning
+
+
+def production_for_consumption(solar_kw: pd.Series, interval_ends: pd.Series) -> np.ndarray:
+    """Production for each consumption interval, matched by month, day and time of day.
+
+    Args:
+        solar_kw: Full-year profile from 1 January 00:00 CET (35040 or 35136 values).
+        interval_ends: Consumption labels: interval ends in local time (with DST).
+
+    A 29 February without one in the profile reuses 28 February.
+    """
+    # The repeated autumn hour: the first occurrence of a label is summer time.
+    # (ambiguous="infer" raises on gappy or unordered data.) A nonexistent spring
+    # label is read as winter time.
+    ends = interval_ends.dt.tz_localize(
+        CONSUMPTION_TIMEZONE,
+        ambiguous=(~interval_ends.duplicated()).to_numpy(),
+        nonexistent=pd.Timedelta(hours=1),
+    )
+    # Subtract after localizing, so the interval before a clock change stays right
+    start = ends.dt.tz_convert(PRODUCTION_TIMEZONE) - pd.Timedelta(minutes=15)
+
+    month = start.dt.month.to_numpy()
+    day = start.dt.day.to_numpy()
+    leap_profile = len(solar_kw) == INTERVALS_PER_LEAP_YEAR
+    if not leap_profile:
+        day = np.where((month == 2) & (day == 29), 28, day)
+    month_lengths = [31, 29 if leap_profile else 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
+    days_before_month = np.cumsum([0, *month_lengths[:-1]])
+    slot = (days_before_month[month - 1] + day - 1) * 96 + (
+        start.dt.hour.to_numpy() * 4 + start.dt.minute.to_numpy() // 15
+    )
+    return np.asarray(solar_kw.to_numpy()[slot], dtype=float)
 
 
 def load_production(path: str | Path) -> pd.DataFrame:

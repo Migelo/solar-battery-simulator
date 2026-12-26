@@ -2,6 +2,7 @@
 
 import numpy as np
 import pandas as pd
+from conftest import write_full_year_production
 
 from solar_battery_simulator.simulator import PowerFlowSimulator
 
@@ -88,11 +89,7 @@ class TestHeatingLoadDistribution:
         consumption_path = tmp_path / "consumption.csv"
         consumption_df.to_csv(consumption_path, index=False)
 
-        production_df = pd.DataFrame(
-            {"timestamp_id": range(1, n_jan + n_mar + 1), "solar_power_kw": [5.0] * (n_jan + n_mar)}
-        )
-        production_path = tmp_path / "production.csv"
-        production_df.to_csv(production_path, index=False)
+        production_path = write_full_year_production(tmp_path / "production.csv", [5.0] * 96)
 
         sim = PowerFlowSimulator(
             solar_panel_power_kw=10.0,

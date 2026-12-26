@@ -1,6 +1,7 @@
 """Integration tests for end-to-end simulation pipeline."""
 
 import pandas as pd
+from conftest import write_full_year_production
 
 from solar_battery_simulator.simulator import MultiScenarioAnalyzer, PowerFlowSimulator
 
@@ -102,9 +103,7 @@ class TestEdgeCases:
     def test_zero_solar(self, minimal_consumption_csv, tmp_path):
         """System works with zero solar production."""
         # Create zero solar production file
-        df = pd.DataFrame({"timestamp_id": range(1, 97), "solar_power_kw": [0.0] * 96})
-        zero_solar_path = tmp_path / "zero_solar.csv"
-        df.to_csv(zero_solar_path, index=False)
+        zero_solar_path = write_full_year_production(tmp_path / "zero_solar.csv", [0.0] * 96)
 
         sim = PowerFlowSimulator(
             solar_panel_power_kw=10.0,

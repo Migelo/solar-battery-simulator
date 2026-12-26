@@ -78,6 +78,8 @@ timestamp_id,solar_power_kw
 3,4.2
 ```
 
+A full-year profile: one row per 15 minutes starting **1 January 00:00 in CET standard time** (UTC+1, no daylight saving), at least 35040 rows (35136 for a leap year); shorter files are rejected. The first column is not used for alignment. Each consumption interval gets the production of the same month, day and time of day (summer time is converted to CET; 29 February reuses 28 February if the profile has none), so the consumption data may start in any month. Of consumption longer than a year only the latest 12 months are used.
+
 **consumption.csv** - Electricity consumption
 ```csv
 Time,Energy (kWh),Power (kW),Transmission fee block,

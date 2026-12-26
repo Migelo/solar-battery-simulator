@@ -43,6 +43,7 @@ python_functions = ["test_*"]
 addopts = "-v --tb=short"
 asyncio_mode = "auto"
 main_file = "src/solar_battery_simulator/gui.py"
+pythonpath = ["tests"]  # for helpers imported from conftest
 filterwarnings = [
     "ignore::DeprecationWarning",
 ]

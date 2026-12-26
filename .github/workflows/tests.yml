@@ -74,7 +74,7 @@ jobs:
       - name: CLI smoke test with XLS inputs
         run: >
           uv run --frozen solar-sim
-          --production-file tests/fixtures/production.xls
+          --production-file data/production.csv
           --consumption-file tests/fixtures/smart_meter.xls
           --solar-power 5 --inverter-power 5 --battery-capacity 5
         env:

@@ -5,6 +5,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 import pytest
+from conftest import write_full_year_production
 from nicegui import ui
 from nicegui.elements.upload_files import SmallFileUpload
 
@@ -184,9 +185,7 @@ def gui_csv_files(tmp_path):
     solar_kw[hours < 6] = 0
     solar_kw[hours >= 18] = 0
 
-    prod = pd.DataFrame({"timestamp_id": range(1, 97), "solar_power_kw": solar_kw})
-    prod_path = tmp_path / "production.csv"
-    prod.to_csv(prod_path, index=False)
+    prod_path = write_full_year_production(tmp_path / "production.csv", solar_kw)
 
     cons = pd.DataFrame(
         {
