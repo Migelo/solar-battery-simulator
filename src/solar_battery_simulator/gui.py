@@ -1143,12 +1143,15 @@ async def run_batch_analysis(
     spinner,
     stop_event: threading.Event | None = None,
     on_pick: ScenarioPick | None = None,
+    view: dict | None = None,
 ):
     """Run batch analysis in a background thread with progress tracking.
 
     Setting ``stop_event`` ends the run after the scenario currently simulating.
     ``on_pick`` is called when a heatmap cell is picked (see ``_batch_heatmap``).
+    ``view`` keeps the selected heatmap subtab from one run to the next.
     """
+    view = {} if view is None else view
     stop_event = stop_event or threading.Event()
     spinner.visible = True
     results_container.clear()
@@ -1289,7 +1292,12 @@ async def run_batch_analysis(
         # Heatmaps: interactive, each with PNG / CSV download
         with ui.tabs().classes("q-mt-md") as tabs:
             heatmap_tabs = [ui.tab(spec.tab) for spec, _ in result["heatmaps"]]
-        with ui.tab_panels(tabs, value=heatmap_tabs[0] if heatmap_tabs else None).classes("w-full"):
+        names = [spec.tab for spec, _ in result["heatmaps"]]
+        selected = view.get("heatmap")
+        if selected not in names:
+            selected = names[0] if names else None
+        tabs.on_value_change(lambda e: view.update(heatmap=_tab_name(e.value)))
+        with ui.tab_panels(tabs, value=selected).classes("w-full"):
             for tab, (spec, grid) in zip(heatmap_tabs, result["heatmaps"], strict=True):
                 with ui.tab_panel(tab):
                     _batch_heatmap(grid, spec, on_pick, result.get("params"))
@@ -2195,6 +2203,7 @@ def index():
             _only_on(run_single, tabs, SINGLE_TAB)
             batch_stop = threading.Event()
             batch_running = False
+            batch_view: dict = {}  # selected heatmap subtab, kept across runs
 
             async def _toggle_batch():
                 """Run Analysis, or request a stop while a run is in progress."""
@@ -2215,6 +2224,7 @@ def index():
                         batch_spinner,
                         stop_event=batch_stop,
                         on_pick=adopt_scenario,
+                        view=batch_view,
                     )
                 finally:
                     batch_running = False

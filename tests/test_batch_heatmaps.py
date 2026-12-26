@@ -196,3 +196,47 @@ async def test_heatmap_click_and_context_menu_adopt_scenario(
     assert (specs["Solar"].value, specs["Inverter"].value, specs["Battery"].value) == (5, 5, 0)
     tabs = next(e for e in user.client.layout.descendants() if isinstance(e, ui.tabs))
     assert gui._tab_name(tabs.value) == gui.SINGLE_TAB
+
+
+async def test_rerun_keeps_selected_heatmap_tab(
+    user, minimal_production_csv, minimal_consumption_csv, tmp_path, monkeypatch
+):
+    import asyncio
+
+    from nicegui import ui
+
+    from solar_battery_simulator import gui
+
+    (tmp_path / "production.csv").write_bytes(minimal_production_csv.read_bytes())
+    (tmp_path / "consumption.csv").write_bytes(minimal_consumption_csv.read_bytes())
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(gui, "_find_data_file", lambda name: str(tmp_path / name))
+
+    await user.open("/")
+
+    def elements(kind):
+        return [e for e in user.client.layout.descendants() if isinstance(e, kind)]
+
+    for label, value in (("Solar", "5"), ("Inverter", "5"), ("Battery", "0")):
+        next(
+            e for e in elements(ui.input) if e.props.get("label", "").startswith(f"{label} range")
+        ).value = value
+
+    def heatmap_tabs():
+        """The results' subtab bar, once a run has built it (the page's own tabs come first)."""
+        return elements(ui.tabs)[1:]
+
+    async def run_batch(previous=None):
+        user.find("Run Analysis").click()
+        for _ in range(300):
+            if heatmap_tabs() and heatmap_tabs()[0] is not previous:
+                return heatmap_tabs()[0]
+            await asyncio.sleep(0.05)
+        raise AssertionError("batch run did not finish")
+
+    first = await run_batch()
+    assert gui._tab_name(first.value) == "Savings"
+    first.value = "NPV"
+
+    second = await run_batch(previous=first)
+    assert gui._tab_name(second.value) == "NPV"
