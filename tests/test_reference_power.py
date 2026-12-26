@@ -48,7 +48,7 @@ def test_non_positive_reference_rejected(bad):
 
 
 def test_reference_reaches_batch_simulation(sunny_production_csv, minimal_consumption_csv):
-    """The reference is part of the batch cache key: a change must not reuse cached results."""
+    """The reference is passed on to batch scenarios."""
 
     def exported(reference_kw):
         analyzer = MultiScenarioAnalyzer(
@@ -59,9 +59,7 @@ def test_reference_reaches_batch_simulation(sunny_production_csv, minimal_consum
             consumption_file=str(minimal_consumption_csv),
             reference_solar_kw=reference_kw,
         )
-        result = analyzer._cached_batch_simulation(
-            20.0, 1000.0, 0.0, 0.0, 0.0, 0.9, 0.15, 0.1, 0.05
-        )
+        result = analyzer._batch_simulation(20.0, 1000.0, 0.0, 0.0, 0.0, 0.9, 0.15, 0.1, 0.05)
         return result["simulation_results"]["solar_generation_kwh"].sum()
 
     default, half = exported(DEFAULT_REFERENCE_SOLAR_KW), exported(DEFAULT_REFERENCE_SOLAR_KW / 2)

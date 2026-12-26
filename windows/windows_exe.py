@@ -1,7 +1,7 @@
 """Entry point of the Windows .exe (built by windows/build_exe.py with PyInstaller).
 
-Double-clicking the exe starts the GUI on 127.0.0.1 and opens the browser. data/, the
-price cache and the simulation cache live next to the exe, whatever folder it is started from.
+Double-clicking the exe starts the GUI on 127.0.0.1 and opens the browser. data/ and the
+price cache live next to the exe, whatever folder it is started from.
 """
 
 import multiprocessing
