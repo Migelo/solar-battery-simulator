@@ -62,6 +62,8 @@ hence absolute imports and the `if __name__ in {"__main__", "__mp_main__"}` guar
   such tariff file columns are ignored). OVE-SPTE = `4 × Block1_max + 8 × Block2_max` per kW, or per imported kWh with
   the off-by-default draft toggle (`ove_spte_per_kwh`). Excise, energy efficiency and market
   operator levies are per imported kWh (`calculate_levy_costs`), part of the variable cost.
+  Billed power (power fees, OVE-SPTE) differs from the baseline's only with power smoothing on
+  (`calculate_billing_power`).
   `--transmission-block*`/`--power-fee-block*` require `--tariff-group manual`.
 - **GUI**: one shared sidebar `inputs` dict for both tabs (`_only_on()` hides tab-specific
   sections); simulations run in `asyncio.to_thread`; all plots are `ui.echart` (no matplotlib in

@@ -115,8 +115,10 @@ weekends and Slovenian public holidays. A block column in the consumption file i
 | 20–22 | 2 | 3 | 3 | 4 |
 | 22–06 | 3 | 4 | 5 | 5 |
 
-**Power charge**: the highest simulated 15-minute power of each block (never lower than that of
-the block before it), times the rate, for the months the block occurs: blocks 1 and 2 four
+**Power charge**: the highest 15-minute power of each block (never lower than that of the block
+before it), times the rate, for the months the block occurs. With power smoothing on this is the
+simulated grid import; without it the peak consumption, as before the investment, because solar
+or a battery alone does not guarantee a lower peak. Blocks 1 and 2 are billed four
 months, 3 and 4 twelve, 5 eight. Each block has one rate for the whole year; the reduced
 block 1 rates of 2027 (January–February and November–December) are not modelled. Neither are
 agreed-power billing, excess-power charges, VAT and the 2027 rule that drops the 06:00–07:00
