@@ -160,13 +160,19 @@ async def test_browser_preset_keeps_saved_block_rates(user, workdir):
     assert _without_group(user) == before
 
 
-def test_file_from_before_season_part_rates_keeps_its_block1_rate():
-    """Old files have one block 1 rate; it covered the whole high season."""
+def test_preset_with_some_rates_keeps_them():
     preset, notice = gui.keep_saved_rates({"tariff_group": "0", "pf1": 3.75969})
     assert notice
     assert preset["tariff_group"] == gui.TARIFF_MANUAL
-    assert preset["pf1"] == preset["pf1_jan_feb"] == preset["pf1_nov_dec"] == 3.75969
+    assert preset["pf1"] == 3.75969
     assert preset["pf2"] == 1.86803  # not in the preset: from the tariff file
+
+
+def test_preset_with_former_reduced_block1_rates_loads():
+    params = {"tariff_group": "0", "pf1": 3.23942, "pf1_jan_feb": 2.26759, "pf1_nov_dec": 2.91547}
+    _, preset = gui.parse_batch_preset({"params": params})
+    assert preset == {"tariff_group": "0", "pf1": 3.23942}
+    assert gui.keep_saved_rates(preset) == (preset, None)
 
 
 @pytest.mark.parametrize("preset", [{"tariff_group": "0"}, {"tb1": 0.5}, {"peak_price": 0.2}])

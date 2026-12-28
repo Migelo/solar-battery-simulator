@@ -1,4 +1,4 @@
-"""2027 network tariff time blocks from timestamps, and the block 1 season-part rates."""
+"""2027 network tariff time blocks from timestamps, and the months each block is billed."""
 
 import pandas as pd
 import pytest
@@ -97,17 +97,13 @@ def test_first_interval_after_spring_change_on_a_workday():
     assert blocks_at("2027-03-29 05:45", "2027-03-30 05:45", "2027-03-30 06:00") == [5, 5, 3]
 
 
-def test_block1_is_billed_at_the_season_part_rates():
-    fees = {f"block{i}": 0.0 for i in range(1, 6)}
-    fees |= {"block1": 100.0, "block1_jan_feb": 2.0, "block1_nov_dec": 3.0}
+def test_block1_is_billed_at_one_rate_all_season():
+    fees = {f"block{i}": 0.0 for i in range(1, 6)} | {"block1": 3.0}
     sim = PowerFlowSimulator(monthly_power_fees=fees)
     sim.simulation_results = object()
     powers = {f"block_{i}": 10.0 for i in range(1, 6)}
-    # 2 months x 2 EUR + 2 months x 3 EUR, on 10 kW
-    assert sim._calculate_monthly_power_fees(powers) == pytest.approx(100.0)
-
-    del fees["block1_jan_feb"], fees["block1_nov_dec"]
-    assert sim._calculate_monthly_power_fees(powers) == pytest.approx(4000.0)
+    # 4 months x 3 EUR, on 10 kW
+    assert sim._calculate_monthly_power_fees(powers) == pytest.approx(120.0)
 
 
 def test_months_billed_per_block():

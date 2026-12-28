@@ -533,8 +533,6 @@ _TARIFF_GROUP = "skupina"
 _TARIFF_BLOCK = "blok"
 _TARIFF_POWER = "moč"
 _TARIFF_ENERGY = "energij"
-# Optional block 1 power rates that differ by part of the high season (matched by column name)
-_TARIFF_SEASON_PARTS = {"block1_jan_feb": "januar", "block1_nov_dec": "november"}
 
 
 def _col_containing(df: pd.DataFrame, fragment: str) -> str | None:
@@ -548,48 +546,31 @@ def load_network_tariffs(path: str | Path) -> dict[str, dict[str, dict[str, floa
     ``Tarifna postavka za moč [EUR/kW/mesec]``, ``Tarifna postavka za energijo
     [EUR/kWh]``), else read positionally in that order. Decimal commas are accepted.
 
-    Two optional columns, named with ``januar`` and ``november``, give block 1 its own
-    power rate in January-February and November-December. They are filled on block 1
-    rows only; a blank cell or a missing column means the ordinary power rate applies.
-
     Returns ``{group: {"transmission_costs": {"block1": EUR/kWh, ...},
     "monthly_power_fees": {"block1": EUR/kW/month, ...}}}`` with groups in file order.
-    ``monthly_power_fees`` also has ``block1_jan_feb`` / ``block1_nov_dec`` when given.
 
     Raises:
         ValueError: If a group does not list all five blocks exactly once.
     """
     path = Path(path)
     df = read_table(path)
-    season_cols = {
-        key: column
-        for key, fragment in _TARIFF_SEASON_PARTS.items()
-        if (column := _col_containing(df, fragment)) is not None
-    }
-    base = df.drop(columns=list(season_cols.values()))
     named = [
-        _col_containing(base, f)
+        _col_containing(df, f)
         for f in (_TARIFF_GROUP, _TARIFF_BLOCK, _TARIFF_POWER, _TARIFF_ENERGY)
     ]
     if None in named or len(set(named)) < 4:
-        if len(base.columns) < 4:
+        if len(df.columns) < 4:
             raise ValueError(
                 f"{path.name}: expected columns user group, time block, power rate, "
                 f"energy rate; got {list(df.columns)}"
             )
-        named = list(base.columns[:4])
+        named = list(df.columns[:4])
     group_col, block_col, power_col, energy_col = (str(c) for c in named)
 
     groups = df[group_col].astype(str).str.strip().str.removesuffix(".0")
     blocks = _validate_blocks(_to_numeric(df[block_col], block_col, path), path)
     power = _to_numeric(df[power_col], power_col, path)
     energy = _to_numeric(df[energy_col], energy_col, path)
-    season_rates: dict[str, pd.Series] = {}
-    for key, column in season_cols.items():
-        given = df[column].notna() & (df[column].astype(str).str.strip() != "")
-        if (blocks[given] != 1).any():
-            raise ValueError(f"{path.name}: column {column!r} applies to block 1 only")
-        season_rates[key] = _to_numeric(df.loc[given, column], column, path)
 
     tariffs: dict[str, dict[str, dict[str, float]]] = {}
     for group in dict.fromkeys(groups):
@@ -608,7 +589,4 @@ def load_network_tariffs(path: str | Path) -> dict[str, dict[str, dict[str, floa
                 f"block{b}": float(v) for b, v in zip(group_blocks, power[mask], strict=True)
             },
         }
-        for key, rates in season_rates.items():
-            for value in rates[mask[rates.index]]:
-                tariffs[group]["monthly_power_fees"][key] = float(value)
     return tariffs

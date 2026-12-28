@@ -57,9 +57,9 @@ hence absolute imports and the `if __name__ in {"__main__", "__mp_main__"}` guar
   (default 20, result column `npv`); `loan_years > npv_years` is rejected (engine, CLI) or
   capped (GUI), so no debt outlives the horizon.
 - **Tariffs** (2027): 5 blocks, high season Nov–Feb. Blocks come from the timestamps
-  (`time_blocks.py`, decided by the interval start), never from the consumption file. Block 1 has
-  its own Jan–Feb / Nov–Dec power rates (`block1_jan_feb`, `block1_nov_dec`; optional tariff
-  file columns). OVE-SPTE = `4 × Block1_max + 8 × Block2_max` per kW, or per imported kWh with
+  (`time_blocks.py`, decided by the interval start), never from the consumption file. Each
+  block has one power rate all year (the reduced 2027 block 1 rates are left out on purpose;
+  such tariff file columns are ignored). OVE-SPTE = `4 × Block1_max + 8 × Block2_max` per kW, or per imported kWh with
   the off-by-default draft toggle (`ove_spte_per_kwh`). Excise, energy efficiency and market
   operator levies are per imported kWh (`calculate_levy_costs`), part of the variable cost.
   `--transmission-block*`/`--power-fee-block*` require `--tariff-group manual`.

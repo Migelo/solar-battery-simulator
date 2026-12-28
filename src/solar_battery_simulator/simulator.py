@@ -112,9 +112,6 @@ DEFAULT_POWER_FEES = {
     "block3": 0.68853,
     "block4": 0.17385,
     "block5": 0.00544,
-    # What block 1 is actually billed in 2027 (transitional discount)
-    "block1_jan_feb": 2.26759,
-    "block1_nov_dec": 2.91547,
 }
 
 # OVE-SPTE contribution: the current per-kW rate (EUR/kW/month), and the per-kWh rate
@@ -1385,7 +1382,7 @@ class PowerFlowSimulator:
 
             # Monthly power fee (EUR/month); annual uses shared MONTHS_BLOCK_ACTIVE
             # so the displayed table matches the billed costs
-            power_fee_rate = self._power_fee_rate(block)
+            power_fee_rate = self.monthly_power_fees[f"block{block}"]
             monthly_power_fee_eur = max_import_power_kw * power_fee_rate
             annual_power_fee_eur = monthly_power_fee_eur * self.MONTHS_BLOCK_ACTIVE[block]
 
@@ -1422,7 +1419,7 @@ class PowerFlowSimulator:
                 block_analysis[f"block_{block_num}"]["max_import_power_kw"] = max_powers[i]
 
                 # Recalculate power fees with adjusted max power
-                power_fee_rate = self._power_fee_rate(block_num)
+                power_fee_rate = self.monthly_power_fees[f"block{block_num}"]
                 monthly_power_fee_eur = max_powers[i] * power_fee_rate
                 annual_power_fee_eur = monthly_power_fee_eur * self.MONTHS_BLOCK_ACTIVE[block_num]
                 block_analysis[f"block_{block_num}"]["monthly_power_fee_eur"] = (
@@ -1522,18 +1519,6 @@ class PowerFlowSimulator:
     # Single source of truth for charged costs AND displayed breakdown.
     MONTHS_BLOCK_ACTIVE = {1: 4, 2: 4, 3: 12, 4: 12, 5: 8}
 
-    def _power_fee_rate(self, block: int) -> float:
-        """Power rate (EUR/kW/month) of a block, averaged over the months it is billed.
-
-        Block 1 may be priced differently in January-February and November-December.
-        """
-        rate = self.monthly_power_fees[f"block{block}"]
-        if block != 1:
-            return rate
-        jan_feb = self.monthly_power_fees.get("block1_jan_feb", rate)
-        nov_dec = self.monthly_power_fees.get("block1_nov_dec", rate)
-        return (jan_feb + nov_dec) / 2  # two months each
-
     def _calculate_monthly_power_fees(self, max_power_by_block: dict[str, float]) -> float:
         """Calculate monthly power fees for solar+battery scenario"""
         if self.simulation_results is None:
@@ -1544,7 +1529,7 @@ class PowerFlowSimulator:
         # Calculate power fees for each block based on max grid import power
         for block in [1, 2, 3, 4, 5]:
             max_power_kw = max_power_by_block[f"block_{block}"]
-            monthly_power_fee = max_power_kw * self._power_fee_rate(block)
+            monthly_power_fee = max_power_kw * self.monthly_power_fees[f"block{block}"]
             months_block_is_active = self.MONTHS_BLOCK_ACTIVE[block]
             annual_power_fee = monthly_power_fee * months_block_is_active
             total_annual_power_fees += annual_power_fee
@@ -3522,11 +3507,6 @@ class MultiScenarioAnalyzer:
 # Rates used by --tariff-group manual for per-block flags that are not given.
 MANUAL_TRANSMISSION_DEFAULTS = tuple(DEFAULT_TRANSMISSION_COSTS[f"block{i}"] for i in range(1, 6))
 MANUAL_POWER_FEE_DEFAULTS = tuple(DEFAULT_POWER_FEES[f"block{i}"] for i in range(1, 6))
-# Block 1 rates by part of the high season: (args attribute, tariff key)
-_SEASON_PART_FLAGS = (
-    ("power_fee_block1_jan_feb", "block1_jan_feb"),
-    ("power_fee_block1_nov_dec", "block1_nov_dec"),
-)
 
 
 def _manual_tariff_flags_error(args) -> str | None:
@@ -3540,21 +3520,11 @@ def _manual_tariff_flags_error(args) -> str | None:
         for i in range(1, 6)
         if getattr(args, f"{kind}{i}") is not None
     ]
-    given += [
-        f"--{attr.replace('_', '-')}"
-        for attr, _ in _SEASON_PART_FLAGS
-        if getattr(args, attr, None) is not None
-    ]
     if args.tariff_group.lower() != "manual":
         if given:
             verb = "requires" if len(given) == 1 else "require"
             return f"{', '.join(given)} {verb} --tariff-group manual"
         return None
-    # --power-fee-block1 alone prices all four high-season months; without it, the defaults
-    for attr, key in _SEASON_PART_FLAGS:
-        if getattr(args, attr, None) is None:
-            block1 = args.power_fee_block1
-            setattr(args, attr, DEFAULT_POWER_FEES[key] if block1 is None else block1)
     for i in range(1, 6):
         if getattr(args, f"transmission_block{i}") is None:
             setattr(args, f"transmission_block{i}", MANUAL_TRANSMISSION_DEFAULTS[i - 1])
@@ -3569,12 +3539,7 @@ def _cli_network_tariffs(args) -> tuple[dict[str, float], dict[str, float]]:
         print("Network tariff: manual")
         return (
             {f"block{i}": getattr(args, f"transmission_block{i}") for i in range(1, 6)},
-            {f"block{i}": getattr(args, f"power_fee_block{i}") for i in range(1, 6)}
-            | {
-                key: value
-                for attr, key in _SEASON_PART_FLAGS
-                if (value := getattr(args, attr, None)) is not None
-            },
+            {f"block{i}": getattr(args, f"power_fee_block{i}") for i in range(1, 6)},
         )
     if args.tariff_file is None:
         args.tariff_file = default_tariff_file()
@@ -3810,18 +3775,6 @@ def main():
         default=None,
         help="Block 5 monthly power fee in EUR/kW/month (needs --tariff-group manual; default: 0.00544)",
     )
-
-    for part, months, rate in (
-        ("jan-feb", "January-February", DEFAULT_POWER_FEES["block1_jan_feb"]),
-        ("nov-dec", "November-December", DEFAULT_POWER_FEES["block1_nov_dec"]),
-    ):
-        parser.add_argument(
-            f"--power-fee-block1-{part}",
-            type=float,
-            default=None,
-            help=f"Block 1 power fee in {months} in EUR/kW/month (needs --tariff-group manual; "
-            f"default: --power-fee-block1 if given, else {rate})",
-        )
 
     # OVE-SPTE fee
     parser.add_argument(
@@ -4341,11 +4294,6 @@ def main():
                 print(
                     f"    Monthly power fee: {data['max_import_power_kw']:>6.1f} kW × €{data['power_fee_rate_eur_per_kw_per_month']:.5f}/kW/month = €{data['monthly_power_fee_eur']:>6.2f}/month"
                 )
-                if block == "block_1":
-                    print(
-                        "    (rate is the average of the Jan-Feb and Nov-Dec block 1 rates, "
-                        f"billed {simulator.MONTHS_BLOCK_ACTIVE[1]} months)"
-                    )
                 print(f"    Annual power fee: €{data['annual_power_fee_eur']:>6.2f}")
             else:
                 print("    Monthly power fee: €0.00/month (no fee for this block)")
