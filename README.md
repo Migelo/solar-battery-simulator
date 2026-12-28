@@ -133,6 +133,20 @@ power) × --ove-spte-fee`. `--ove-spte-per-kwh` (GUI switch, off by default) ins
 every kWh taken from the grid at `--ove-spte-kwh-fee` (0.0037 €/kWh). This follows a **draft**
 2027 decree that has **not been adopted**.
 
+**Levies per kWh taken from the grid** (excluding VAT, rates as of December 2026):
+
+| Levy | Option | Default (€/kWh) |
+|---|---|---|
+| Excise duty ([trošarina](https://www.fu.gov.si/fileadmin/Internet/Davki_in_druge_dajatve/Podrocja/Trosarine/Opis/Obracunavanje_trosarine_za_elektricno_energijo.docx)) | `--excise-fee` | 0.00153 |
+| Energy efficiency ([prispevek URE](https://www.energetika-portal.si/podrocja/energetika/prihranki-energije/prispevek-za-energetsko-ucinkovitost/)) | `--energy-efficiency-fee` | 0.0008 |
+| Market operator ([operater trga](https://pisrs.si/pregledPredpisa?id=URED6120)) | `--market-operator-fee` | 0.00013 |
+
+Set the excise duty to 0 if your electricity prices already include it; above 10,000 MWh/year it
+is 0.0009. An increase of the energy efficiency contribution to 0.0012 has been
+[proposed](https://www.energetika-portal.si/nc/novica/n/javna-obravnava-predloga-spremembe-uredbe-o-zagotavljanju-prihrankov-energije/).
+Self-consumed solar and exports pay no levies; excise on production above 2 MW and the net
+billing of samooskrba are not modelled.
+
 ### Export prices (optional)
 
 Exported energy is paid either a **fixed price** (default, `--export-price` €/kWh) or **market prices** (`--export-pricing market`, or *Export pricing → Market price* in the GUI): the Slovenian day-ahead price of each interval, taken from the rolling cache of the **last 365 days** and matched to the consumption by month/day/time of day — whatever year the consumption data is from.
@@ -194,6 +208,9 @@ uv run solar-sim --solar-power 400 --battery-capacity 250 --out-dir /tmp/smoke-o
 | `--tariff-group` | 0 | Network tariff user group, or `manual` |
 | `--ove-spte-fee` | 3.44078 | OVE-SPTE per kW (€/kW/month) |
 | `--ove-spte-per-kwh` | off | Draft (not adopted) per-kWh OVE-SPTE instead |
+| `--excise-fee` | 0.00153 | Excise duty (€/kWh from the grid) |
+| `--energy-efficiency-fee` | 0.0008 | Energy efficiency contribution (€/kWh from the grid) |
+| `--market-operator-fee` | 0.00013 | Market operator contribution (€/kWh from the grid) |
 
 See `uv run solar-sim --help` for all options.
 
