@@ -502,7 +502,7 @@ async def run_single_simulation(params: dict, results_container, spinner):
                         "Import (kWh)": f"{data['total_import_kwh']:.1f}",
                         "Rate (\u20ac/kWh)": f"{data['transmission_rate_eur_per_kwh']:.5f}",
                         "Trans. Cost (\u20ac)": f"{data['transmission_cost_eur']:.2f}",
-                        "Max Power (kW)": f"{data['max_import_power_kw']:.1f}",
+                        "Billed Power (kW)": f"{data['billing_power_kw']:.1f}",
                         "Annual Fee (\u20ac)": f"{data['annual_power_fee_eur']:.2f}",
                     }
                 )

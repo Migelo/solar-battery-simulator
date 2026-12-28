@@ -1236,7 +1236,7 @@ class PowerFlowSimulator:
         avg_export_price = export_revenue / total_export_kwh if total_export_kwh > 0 else 0.0
 
         # Calculate block-wise max power for monthly fees
-        max_power_by_block = self.calculate_block_power("grid_import_kwh")
+        max_power_by_block = self.calculate_billing_power()
         self.max_power_by_block_simulated = max_power_by_block
 
         # Calculate OVE-SPTE cost
@@ -1344,6 +1344,7 @@ class PowerFlowSimulator:
 
         block_analysis = {}
         total_intervals = 0
+        billing_power = self.calculate_billing_power()
 
         for block in [1, 2, 3, 4, 5]:
             block_data = self.simulation_results[
@@ -1359,7 +1360,7 @@ class PowerFlowSimulator:
             transmission_cost = total_import_kwh * transmission_rate
 
             # Power analysis (convert interval energy to average power)
-            max_import_power_kw = block_data["grid_import_kwh"].max() * self.kw_factor
+            billing_power_kw = billing_power[f"block_{block}"]
             avg_import_power_kw = (
                 block_data["grid_import_kwh"].mean() * self.kw_factor if intervals > 0 else 0
             )
@@ -1383,7 +1384,7 @@ class PowerFlowSimulator:
             # Monthly power fee (EUR/month); annual uses shared MONTHS_BLOCK_ACTIVE
             # so the displayed table matches the billed costs
             power_fee_rate = self.monthly_power_fees[f"block{block}"]
-            monthly_power_fee_eur = max_import_power_kw * power_fee_rate
+            monthly_power_fee_eur = billing_power_kw * power_fee_rate
             annual_power_fee_eur = monthly_power_fee_eur * self.MONTHS_BLOCK_ACTIVE[block]
 
             block_analysis[f"block_{block}"] = {
@@ -1393,7 +1394,7 @@ class PowerFlowSimulator:
                 "total_export_kwh": total_export_kwh,
                 "transmission_rate_eur_per_kwh": transmission_rate,
                 "transmission_cost_eur": transmission_cost,
-                "max_import_power_kw": max_import_power_kw,
+                "billing_power_kw": billing_power_kw,
                 "avg_import_power_kw": avg_import_power_kw,
                 "max_export_power_kw": max_export_power_kw,
                 "avg_export_power_kw": avg_export_power_kw,
@@ -1403,29 +1404,6 @@ class PowerFlowSimulator:
                 "monthly_power_fee_eur": monthly_power_fee_eur,
                 "annual_power_fee_eur": annual_power_fee_eur,
             }
-
-        # Fix max power ordering: Block 1 <= Block 2 <= Block 3 <= Block 4 <= Block 5
-        # Enforce constraint that no block can have lower max power than preceding blocks
-        max_powers = []
-        for block in [1, 2, 3, 4, 5]:
-            max_powers.append(block_analysis[f"block_{block}"]["max_import_power_kw"])
-
-        # Apply ordering constraint from Block 1 to Block 5
-        for i in range(1, 5):  # blocks 2, 3, 4, 5 (indices 1, 2, 3, 4)
-            if max_powers[i] < max_powers[i - 1]:
-                # Current block has lower max power than previous block - adjust it up
-                max_powers[i] = max_powers[i - 1]
-                block_num = i + 1
-                block_analysis[f"block_{block_num}"]["max_import_power_kw"] = max_powers[i]
-
-                # Recalculate power fees with adjusted max power
-                power_fee_rate = self.monthly_power_fees[f"block{block_num}"]
-                monthly_power_fee_eur = max_powers[i] * power_fee_rate
-                annual_power_fee_eur = monthly_power_fee_eur * self.MONTHS_BLOCK_ACTIVE[block_num]
-                block_analysis[f"block_{block_num}"]["monthly_power_fee_eur"] = (
-                    monthly_power_fee_eur
-                )
-                block_analysis[f"block_{block_num}"]["annual_power_fee_eur"] = annual_power_fee_eur
 
         return block_analysis
 
@@ -1454,6 +1432,17 @@ class PowerFlowSimulator:
             print("Block Power (kW):", block_power)
         return block_power
 
+    def calculate_billing_power(self) -> dict[str, float]:
+        """Power per block (kW) the simulated system is billed for.
+
+        Only power smoothing lowers it. Without smoothing nothing guarantees a lower peak
+        (one dark winter morning brings it back), so the system is billed for the same
+        power as the baseline, i.e. the peak consumption.
+        """
+        return self.calculate_block_power(
+            "grid_import_kwh" if self.enable_power_smoothing else "consumption_kwh"
+        )
+
     def calculate_levy_costs(self, grid_import_kwh: float) -> dict[str, float]:
         """Annual excise duty, energy efficiency and market operator cost of grid energy (EUR)."""
         return {
@@ -1478,7 +1467,7 @@ class PowerFlowSimulator:
         for every kWh taken from the grid.
 
         Args:
-            max_power_by_block: Billing power per block, from calculate_block_power.
+            max_power_by_block: Billing power per block, from calculate_billing_power.
             grid_import_kwh: Energy taken from the grid, used per kWh only. Defaults to
                 the simulated system's.
 
@@ -4289,10 +4278,10 @@ def main():
             print(
                 f"    Import: {data['total_import_kwh']:>8.1f} kWh × €{data['transmission_rate_eur_per_kwh']:.5f} = €{data['transmission_cost_eur']:>6.2f}"
             )
-            print(f"    Max power: {data['max_import_power_kw']:>6.1f} kW")
+            print(f"    Billed power: {data['billing_power_kw']:>6.1f} kW")
             if data["power_fee_rate_eur_per_kw_per_month"] > 0:
                 print(
-                    f"    Monthly power fee: {data['max_import_power_kw']:>6.1f} kW × €{data['power_fee_rate_eur_per_kw_per_month']:.5f}/kW/month = €{data['monthly_power_fee_eur']:>6.2f}/month"
+                    f"    Monthly power fee: {data['billing_power_kw']:>6.1f} kW × €{data['power_fee_rate_eur_per_kw_per_month']:.5f}/kW/month = €{data['monthly_power_fee_eur']:>6.2f}/month"
                 )
                 print(f"    Annual power fee: €{data['annual_power_fee_eur']:>6.2f}")
             else:
@@ -4315,10 +4304,10 @@ def main():
             )
         elif ove_spte_breakdown:
             print(
-                f"  Block 1 max power: {simulator.max_power_by_block_simulated['block_1']:>6.1f} kW"
+                f"  Block 1 billed power: {simulator.max_power_by_block_simulated['block_1']:>6.1f} kW"
             )
             print(
-                f"  Block 2 max power: {simulator.max_power_by_block_simulated['block_2']:>6.1f} kW"
+                f"  Block 2 billed power: {simulator.max_power_by_block_simulated['block_2']:>6.1f} kW"
             )
             print(
                 f"  Weighted power: (4 × {simulator.max_power_by_block_simulated['block_1']:.1f} + 8 × {simulator.max_power_by_block_simulated['block_2']:.1f}) = {ove_spte_breakdown['weighted_power_kw']:.1f} kW"
