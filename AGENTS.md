@@ -66,6 +66,9 @@ hence absolute imports and the `if __name__ in {"__main__", "__mp_main__"}` guar
   sections); simulations run in `asyncio.to_thread`; all plots are `ui.echart` (no matplotlib in
   the GUI). Dark mode lives in `app.storage.user` — `app.storage.browser` is read-only after the
   HTTP response.
+- **Presets** (file or browser) hold every sidebar input (`PRESET_KEYS`). Saved block rates win on
+  load: if the tariff file has others for the group, it becomes Manual (`keep_saved_rates`). The
+  remembered sidebar follows the tariff file instead.
 - **Excel/CSV exports** use Slovenian formats (`[$-424]`, `;` + decimal comma + BOM for CSV).
 - **Windows**: `start_windows.bat` must keep CRLF (`.gitattributes -text`). The exe chdirs to its
   own folder; PyInstaller can't cross-compile, so CI builds and smoke-tests it.

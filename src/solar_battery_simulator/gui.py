@@ -7,6 +7,7 @@ import contextlib
 import inspect
 import io
 import json
+import math
 import os
 import socket
 import tempfile
@@ -1740,6 +1741,39 @@ def loads_batch_preset(raw: bytes | str) -> tuple[str, dict]:
     return parse_batch_preset(data)
 
 
+def group_rate_inputs(rates: dict) -> dict[str, float]:
+    """Sidebar rate inputs (``RATE_INPUTS``) for one user group of the tariff file."""
+    fees = rates["monthly_power_fees"]
+    return {
+        **{f"tb{i}": rates["transmission_costs"][f"block{i}"] for i in range(1, 6)},
+        **{f"pf{i}": fees[f"block{i}"] for i in range(1, 6)},
+        **{key: fees.get(tariff_key, fees["block1"]) for key, tariff_key, _ in SEASON_PART_INPUTS},
+    }
+
+
+def keep_saved_rates(preset: dict) -> tuple[dict, str | None]:
+    """(preset, notice) with the saved block rates kept when the tariff file has others.
+
+    A preset with a user group whose saved rates differ from the current tariff file (or
+    whose group is not in it) becomes a manual one with those rates; else it is unchanged.
+    """
+    group = preset.get("tariff_group")
+    saved = {k: preset[k] for k in RATE_INPUTS if preset.get(k) is not None}
+    if group in (None, TARIFF_MANUAL) or not saved:
+        return preset, None
+    if "pf1" in saved:  # saved before block 1 had season-part rates
+        saved = {key: saved["pf1"] for key, _, _ in SEASON_PART_INPUTS} | saved
+    tariffs, _ = _load_tariffs()
+    current = group_rate_inputs(tariffs[group]) if group in tariffs else {}
+    if current and all(math.isclose(saved[k], current[k]) for k in saved):
+        return preset, None
+    notice = (
+        f"Using the saved block rates (Manual): user group {group} "
+        f"{'has other rates' if current else 'is missing'} in {NETWORK_TARIFF_FILE}"
+    )
+    return {**preset, **current, **saved, "tariff_group": TARIFF_MANUAL}, notice
+
+
 def apply_batch_preset(inputs: dict, preset: dict) -> list:
     """Set sidebar widgets from preset params; returns the applied keys.
 
@@ -1852,13 +1886,8 @@ def _transmission_section(inputs):
         def _apply(group) -> None:
             manual = group == TARIFF_MANUAL or group not in tariffs
             if not manual:
-                rates = tariffs[group]
-                for i in range(1, 6):
-                    inputs[f"tb{i}"].value = rates["transmission_costs"][f"block{i}"]
-                    inputs[f"pf{i}"].value = rates["monthly_power_fees"][f"block{i}"]
-                fees = rates["monthly_power_fees"]
-                for key, tariff_key, _ in SEASON_PART_INPUTS:
-                    inputs[key].value = fees.get(tariff_key, fees["block1"])
+                for key, rate in group_rate_inputs(tariffs[group]).items():
+                    inputs[key].value = rate
             for widget in rate_inputs:
                 if manual:
                     widget.props(remove="readonly")
@@ -2134,6 +2163,13 @@ def _batch_presets_section(inputs):
         )
         saved = ui.select(options=_options(), label="Saved in this browser").classes("w-full")
 
+        def _apply_saved(preset: dict) -> list:
+            preset, notice = keep_saved_rates(preset)
+            applied = apply_batch_preset(inputs, preset)
+            if notice:
+                ui.notify(notice, type="warning", multi_line=True, timeout=10000)
+            return applied
+
         def _save_to_browser() -> None:
             name = (name_input.value or "").strip()
             if not name:
@@ -2150,7 +2186,7 @@ def _batch_presets_section(inputs):
             if not saved.value or saved.value not in store:
                 ui.notify("Pick a saved preset first", type="warning")
                 return
-            applied = apply_batch_preset(inputs, store[saved.value])
+            applied = _apply_saved(store[saved.value])
             name_input.value = saved.value
             ui.notify(f"Preset '{saved.value}' applied ({len(applied)} settings)", type="positive")
 
@@ -2181,7 +2217,7 @@ def _batch_presets_section(inputs):
             except ValueError as exc:
                 ui.notify(str(exc), type="negative")
                 return
-            applied = apply_batch_preset(inputs, preset)
+            applied = _apply_saved(preset)
             store_name = name or Path(event.file.name).stem or "uploaded_preset"
             _browser_preset_store()[store_name] = preset
             saved.set_options(_options(), value=store_name)
