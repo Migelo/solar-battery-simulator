@@ -4,6 +4,7 @@
 import asyncio
 import base64
 import contextlib
+import gzip
 import inspect
 import io
 import json
@@ -12,6 +13,7 @@ import os
 import socket
 import tempfile
 import threading
+import zlib
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -109,11 +111,12 @@ async def _handle_upload(event, target_name: str, label_widget) -> bool:
     return True
 
 
-def _data_files_section(inputs):
+def _data_files_section(inputs) -> Callable[[], None]:
     """Create file upload section — collapsed when files are already found.
 
     Also holds the reference capacity of the production file (registered in ``inputs``),
-    since it describes that file rather than the simulated system.
+    since it describes that file rather than the simulated system. Returns a function that
+    updates the section after files changed elsewhere.
     """
 
     def found(name: str) -> str | None:
@@ -168,11 +171,19 @@ def _data_files_section(inputs):
             ).props(f"accept={_ACCEPT} flat dense").classes("max-w-[180px]")
 
     refresh()
+    return refresh
 
 
 EXPORT_MODE_FIXED = "Fixed price"
 EXPORT_MODE_MARKET = "Market price (SI day-ahead, last 365 days)"
 EXPORT_PRICES_NAME = "export_prices.csv"
+# Copy of the rolling price cache that came with a project file (upload dir only)
+MARKET_PRICES_NAME = "market_prices.csv"
+
+
+def _project_market_prices() -> Path | None:
+    path = _upload_dir / MARKET_PRICES_NAME
+    return path if path.exists() else None
 
 
 def _export_prices(params: dict) -> tuple[str | None, str]:
@@ -181,11 +192,15 @@ def _export_prices(params: dict) -> tuple[str | None, str]:
     Fixed price -> (None, ...). Market price -> an uploaded / data/ ``export_prices``
     file (matched by exact time when it covers the consumption dates), otherwise the
     rolling last-year cache, always matched by month/day/time so any consumption year
-    is compared against the latest 365 days of prices.
+    is compared against the latest 365 days of prices. Cached prices that came with a
+    project file replace the cache, and any price file outside the uploads.
     """
     if params.get("export_price_mode", EXPORT_MODE_FIXED) != EXPORT_MODE_MARKET:
         return None, ALIGN_AUTO
     path = params.get("export_price_file") or _find_data_file(EXPORT_PRICES_NAME)
+    from_project = _project_market_prices()
+    if from_project and Path(path).parent != _upload_dir and not params.get("export_price_file"):
+        return str(from_project), ALIGN_CALENDAR
     if Path(path).exists():
         return path, ALIGN_AUTO
     cached = cached_price_file(DEFAULT_CACHE_DIR)
@@ -1688,8 +1703,94 @@ BATCH_PRESET_APP = "solar-battery-simulator"
 BATCH_PRESET_KIND = "batch-preset"
 BATCH_PRESET_VERSION = 1
 # Everything the batch run reads: all DEFAULTS keys plus the tariff-group select
-# (data files are machine-specific and intentionally excluded).
+# (data files are not settings; a project file carries them separately, see PROJECT_FILES).
 PRESET_KEYS = tuple(sorted(set(DEFAULTS) | {"tariff_group"}))
+
+
+# Input files a project file carries, by the name they are looked up under
+PROJECT_FILES = (
+    "production.csv",
+    "consumption.csv",
+    NETWORK_TARIFF_FILE,
+    EXPORT_PRICES_NAME,
+    MARKET_PRICES_NAME,
+)
+
+
+def collect_project_files(params: dict) -> tuple[dict[str, tuple[str, bytes]], list[str]]:
+    """({stem: (file name, content)}, missing inputs): every file a run with ``params`` reads.
+
+    Market prices are the ones the run would use now, so the project keeps its results when
+    the rolling cache moves on. May download them when nothing is cached yet.
+    """
+    paths = {name: Path(_find_data_file(name)) for name in ("production.csv", "consumption.csv")}
+    paths[NETWORK_TARIFF_FILE] = _tariff_file()
+    missing = [Path(name).stem for name, path in paths.items() if not path.exists()]
+    try:
+        prices, alignment = _export_prices(params)
+    except FileNotFoundError:
+        missing.append("market prices")
+    else:
+        if prices is not None:
+            name = MARKET_PRICES_NAME if alignment == ALIGN_CALENDAR else EXPORT_PRICES_NAME
+            paths[name] = Path(prices)
+    files = {}
+    for name, path in paths.items():
+        if path.exists():
+            shown = name if name == MARKET_PRICES_NAME else Path(_display_name(str(path))).name
+            files[Path(name).stem] = (shown, path.read_bytes())
+    return files, missing
+
+
+def install_project_files(files: dict[str, tuple[str, bytes]]) -> None:
+    """Use a project's files as the uploads, replacing all earlier ones."""
+    for name in PROJECT_FILES:
+        stem = Path(name).stem
+        for ext in SUPPORTED_EXTENSIONS:
+            (_upload_dir / f"{stem}{ext}").unlink(missing_ok=True)
+        _upload_names.pop(stem, None)
+        if stem in files:
+            shown, content = files[stem]
+            (_upload_dir / f"{stem}{Path(shown).suffix.lower()}").write_bytes(content)
+            _upload_names[stem] = shown
+
+
+def _encode_file(name: str, content: bytes) -> dict[str, str]:
+    packed = base64.b64encode(gzip.compress(content, mtime=0)).decode("ascii")
+    return {"name": name, "gzip_base64": packed}
+
+
+def _decode_files(entries: Any) -> dict[str, tuple[str, bytes]]:
+    """Files of a project envelope; ``ValueError`` when one is damaged or not a data file."""
+    if not isinstance(entries, dict):
+        raise ValueError("Project files must be a JSON object")
+    files = {}
+    for stem in (Path(name).stem for name in PROJECT_FILES):
+        if stem not in entries:
+            continue
+        try:
+            shown = Path(entries[stem]["name"]).name
+            content = gzip.decompress(base64.b64decode(entries[stem]["gzip_base64"], validate=True))
+        except (KeyError, TypeError, ValueError, OSError, EOFError, zlib.error) as exc:
+            raise ValueError(f"Damaged {stem} file in the project") from exc
+        if Path(shown).suffix.lower() not in SUPPORTED_EXTENSIONS:
+            raise ValueError(f"Unsupported {stem} file in the project: {shown}")
+        files[stem] = (shown, content)
+    return files
+
+
+def dumps_project(params: dict, name: str, files: dict[str, tuple[str, bytes]]) -> bytes:
+    """Standalone project file: the preset envelope plus the input files."""
+    envelope = batch_preset_dict(params, name)
+    envelope["files"] = {stem: _encode_file(*file) for stem, file in files.items()}
+    return json.dumps(envelope, indent=2, sort_keys=True).encode("utf-8")
+
+
+def loads_project(raw: bytes | str) -> tuple[str, dict, dict[str, tuple[str, bytes]] | None]:
+    """(name, params, files) of a project file; files is None for a settings-only file."""
+    data = _loads_json(raw)
+    name, params = parse_batch_preset(data)
+    return name, params, _decode_files(data["files"]) if "files" in data else None
 
 
 def batch_preset_dict(params: dict, name: str = "") -> dict:
@@ -1732,13 +1833,16 @@ def parse_batch_preset(data: dict) -> tuple[str, dict]:
     return (name if isinstance(name, str) else ""), known
 
 
-def loads_batch_preset(raw: bytes | str) -> tuple[str, dict]:
-    """(name, params) from raw JSON bytes/str (a preset file's content)."""
+def _loads_json(raw: bytes | str) -> Any:
     try:
-        data = json.loads(raw)
+        return json.loads(raw)
     except (json.JSONDecodeError, UnicodeDecodeError) as exc:
         raise ValueError(f"Invalid preset file: {exc}") from exc
-    return parse_batch_preset(data)
+
+
+def loads_batch_preset(raw: bytes | str) -> tuple[str, dict]:
+    """(name, params) from raw JSON bytes/str (a preset file's content)."""
+    return parse_batch_preset(_loads_json(raw))
 
 
 def group_rate_inputs(rates: dict) -> dict[str, float]:
@@ -1816,7 +1920,8 @@ def _number(label, key, inputs, *, step=None, suffix="", **kwargs):
     return n
 
 
-def _pricing_section(inputs):
+def _pricing_section(inputs) -> Callable[[], None]:
+    """Create the pricing section; returns a function that updates its price file label."""
     with ui.expansion("Electricity Pricing", icon="payments").classes("w-full"):
         with ui.row().classes("q-gutter-sm"):
             _number("Peak price", "peak_price", inputs, step=0.001, suffix="\u20ac/kWh")
@@ -1833,7 +1938,6 @@ def _pricing_section(inputs):
             "Deducted from every exported MWh (fixed or market price)"
         )
         with ui.column().classes("w-full gap-1") as market:
-            found = _find_data_file(EXPORT_PRICES_NAME)
             ui.label(
                 "SI day-ahead prices of the last 365 days (rolling cache, Energy-Charts, "
                 "CC BY 4.0), matched to the consumption by month/day/time whatever its "
@@ -1843,9 +1947,7 @@ def _pricing_section(inputs):
                 _price_cache_status, "text"
             )
             with ui.row().classes("w-full q-gutter-sm items-center"):
-                label = ui.label(
-                    f"export_prices: {found if Path(found).exists() else 'missing'}"
-                ).classes("text-caption")
+                label = ui.label().classes("text-caption")
                 ui.upload(
                     label="Upload",
                     auto_upload=True,
@@ -1853,8 +1955,20 @@ def _pricing_section(inputs):
                 ).props(f"accept={_ACCEPT} flat dense").classes("max-w-[180px]")
         market.bind_visibility_from(mode, "value", value=EXPORT_MODE_MARKET)
 
+    def refresh() -> None:
+        found = _find_data_file(EXPORT_PRICES_NAME)
+        if _project_market_prices() and Path(found).parent != _upload_dir:
+            label.text = "export_prices: saved market prices from the project file"
+        else:
+            found = _display_name(found) if Path(found).exists() else "missing"
+            label.text = f"export_prices: {found}"
 
-def _transmission_section(inputs):
+    refresh()
+    return refresh
+
+
+def _transmission_section(inputs) -> Callable[[], None]:
+    """Create the network tariff section; returns a function that rereads the tariff file."""
     tariffs, error = _load_tariffs()
     with ui.expansion("Transmission Costs", icon="electrical_services").classes("w-full"):
         source = ui.select(
@@ -1895,8 +2009,10 @@ def _transmission_section(inputs):
                     widget.props("readonly")
 
         async def _on_upload(event) -> None:
-            if not await _handle_upload(event, NETWORK_TARIFF_FILE, status):
-                return
+            if await _handle_upload(event, NETWORK_TARIFF_FILE, status):
+                _reload()
+
+        def _reload() -> None:
             new, err = _load_tariffs()
             tariffs.clear()
             tariffs.update(new)
@@ -1927,6 +2043,7 @@ def _transmission_section(inputs):
         )
         per_kw.bind_visibility_from(draft, "value", value=False)
         per_kwh.bind_visibility_from(draft, "value", value=True)
+    return _reload
 
 
 def _smoothing_section(inputs):
@@ -2144,14 +2261,18 @@ def _browser_preset_store() -> dict:
     return store if isinstance(store, dict) else {}
 
 
-def _batch_presets_section(inputs):
-    """Save / load the batch settings: named presets in the browser, or a JSON file."""
+def _batch_presets_section(inputs, on_files: list[Callable[[], None]]):
+    """Save / load the settings: named presets in the browser, or a standalone project file.
+
+    ``on_files`` are called after a project file replaced the data files.
+    """
     with (
         ui.expansion("Batch Presets", icon="bookmarks").classes("w-full").props("dense") as section
     ):
         ui.label(
-            "Save the current batch settings in this browser, or as a JSON file. "
-            "Loading a file applies it immediately."
+            "Save the settings in this browser, or everything in a project file: settings, "
+            "production, consumption, network tariffs and market prices. A project file "
+            "opens on any computer; loading it applies it immediately."
         ).classes("text-caption")
 
         def _options() -> dict:
@@ -2199,12 +2320,25 @@ def _batch_presets_section(inputs):
             saved.set_options(_options(), value=None)
             ui.notify(f"Preset '{saved.value}' deleted", type="positive")
 
-        def _download_file() -> None:
-            name = (name_input.value or saved.value or "batch_preset").strip() or "batch_preset"
-            safe = "".join(c if c.isalnum() or c in "-_" else "_" for c in name) or "batch_preset"
-            ui.download.content(
-                dumps_batch_preset(build_shared_params(inputs), name), f"{safe}.json"
-            )
+        async def _download_file() -> None:
+            name = (name_input.value or saved.value or "").strip() or "solar_project"
+            safe = "".join(c if c.isalnum() or c in "-_" else "_" for c in name)
+            params = build_shared_params(inputs)
+            try:
+                files, missing = await asyncio.to_thread(collect_project_files, params)
+                content = await asyncio.to_thread(dumps_project, params, name, files)
+            except OSError as exc:
+                ui.notify(f"Could not save the project: {exc}", type="negative")
+                return
+            if missing:
+                ui.notify(
+                    f"Saved without {', '.join(missing)}: not found, so the project file is "
+                    "incomplete",
+                    type="warning",
+                    multi_line=True,
+                    timeout=10000,
+                )
+            ui.download.content(content, f"{safe}.json")
 
         async def _upload_file(event) -> None:
             try:
@@ -2213,10 +2347,14 @@ def _batch_presets_section(inputs):
                 ui.notify(f"Could not read {event.file.name}: {exc}", type="negative")
                 return
             try:
-                name, preset = loads_batch_preset(raw)
+                name, preset, files = await asyncio.to_thread(loads_project, raw)
             except ValueError as exc:
                 ui.notify(str(exc), type="negative")
                 return
+            if files is not None:  # before the settings: the tariff group needs its table
+                install_project_files(files)
+                for refresh in on_files:
+                    refresh()
             applied = _apply_saved(preset)
             store_name = name or Path(event.file.name).stem or "uploaded_preset"
             _browser_preset_store()[store_name] = preset
@@ -2224,7 +2362,7 @@ def _batch_presets_section(inputs):
             name_input.value = store_name
             ui.notify(
                 f"Preset '{store_name}' loaded from file and saved in this browser "
-                f"({len(applied)} settings applied)",
+                f"({len(applied)} settings, {len(files or {})} data files applied)",
                 type="positive",
             )
 
@@ -2368,16 +2506,16 @@ def index():
                         ui.button(
                             "Reset defaults", icon="restart_alt", on_click=_reset_sidebar
                         ).props("flat dense no-caps")
-                    _data_files_section(inputs)
+                    on_files = [_data_files_section(inputs)]
                     _only_on(_system_specs_section(inputs), tabs, SINGLE_TAB)
-                    _only_on(_batch_presets_section(inputs), tabs, BATCH_TAB)
+                    _only_on(_batch_presets_section(inputs, on_files), tabs, BATCH_TAB)
                     _only_on(_parameter_ranges_section(inputs), tabs, BATCH_TAB)
                     _only_on(_battery_section(inputs), tabs, BATCH_TAB)
                     _only_on(_equipment_costs_section(inputs), tabs, BATCH_TAB)
                     _only_on(_financial_section(inputs), tabs, BATCH_TAB)
                     _only_on(_subsidies_section(inputs), tabs, BATCH_TAB)
-                    _pricing_section(inputs)
-                    _transmission_section(inputs)
+                    on_files.append(_pricing_section(inputs))
+                    on_files.append(_transmission_section(inputs))
                     _smoothing_section(inputs)
                     _heating_section(inputs)
                     saved_sidebar = load_sidebar_params()

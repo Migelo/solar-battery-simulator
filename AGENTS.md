@@ -69,6 +69,10 @@ hence absolute imports and the `if __name__ in {"__main__", "__mp_main__"}` guar
 - **Presets** (file or browser) hold every sidebar input (`PRESET_KEYS`). Saved block rates win on
   load: if the tariff file has others for the group, it becomes Manual (`keep_saved_rates`). The
   remembered sidebar follows the tariff file instead.
+- **Project file** ("Save to file") = preset envelope + `files` (gzip + base64 of `PROJECT_FILES`);
+  loading installs them as uploads, replacing earlier ones. Cached market prices travel as
+  `market_prices` (calendar alignment), an own price file as `export_prices` (auto). A new input
+  file must be added to `PROJECT_FILES` / `collect_project_files`, or projects stop being standalone.
 - **Excel/CSV exports** use Slovenian formats (`[$-424]`, `;` + decimal comma + BOM for CSV).
 - **Windows**: `start_windows.bat` must keep CRLF (`.gitattributes -text`). The exe chdirs to its
   own folder; PyInstaller can't cross-compile, so CI builds and smoke-tests it.

@@ -70,6 +70,8 @@ uv run solar-sim --batch-mode \
 
 Requires two input files. Each may be **CSV, XLSX/XLSM or legacy XLS** (Excel files are read from the first sheet). Pass them to the CLI with `--production-file` / `--consumption-file`, or upload them in the GUI. Both default to `data/production.csv` / `data/consumption.csv` (sample files for the site are committed there).
 
+**Project files.** In the GUI, *Batch Presets → Save to file* writes everything into one file: all settings, the production and consumption data, the network tariffs and the market prices in use. *Load file* restores it on any computer. The file contains your consumption data, so share it accordingly.
+
 **production.csv** - Solar generation data
 ```csv
 timestamp_id,solar_power_kw
