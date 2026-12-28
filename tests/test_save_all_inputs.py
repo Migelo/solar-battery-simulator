@@ -79,7 +79,16 @@ def _write_tariffs(workdir, old: str, new: str) -> None:
     (workdir / "data" / NETWORK_TARIFF_FILE).write_text(text.replace(old, new), encoding="utf-8")
 
 
-async def test_every_input_survives_save_and_load(user):
+def _settings_only(raw: bytes) -> bytes:
+    """The file as saved before projects carried their data files."""
+    data = json.loads(raw)
+    del data["files"]
+    return json.dumps(data).encode()
+
+
+async def test_every_input_survives_save_and_load(user, workdir):
+    # market prices get selected: cached ones, so that nothing is downloaded
+    (workdir / "data" / "export_prices.csv").write_text("timestamp,price_eur_mwh\n")
     await user.open("/")
     defaults = _values(user)
     _change_everything(user)
@@ -119,11 +128,11 @@ async def test_group_with_unchanged_rates_stays_selected(user):
     ],
 )
 async def test_saved_block_rates_win_over_the_tariff_file(user, workdir, old, new):
-    """The file was saved with other tariffs than the ones installed where it is loaded."""
+    """A settings-only file, loaded where other tariffs are installed than it was saved with."""
     await user.open("/")
     _tariff_select(user).value = "0"
     before = _without_group(user)
-    raw = await _save(user)
+    raw = _settings_only(await _save(user))
 
     _write_tariffs(workdir, old, new)
     await user.open("/")
