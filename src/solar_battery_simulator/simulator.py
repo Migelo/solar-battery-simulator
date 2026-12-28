@@ -122,6 +122,13 @@ DEFAULT_POWER_FEES = {
 DEFAULT_OVE_SPTE_FEE = 3.44078
 DRAFT_OVE_SPTE_KWH_FEE = 0.0037
 
+# State levies on every kWh taken from the grid (EUR/kWh, excl. VAT), as of December 2026:
+# excise duty (trošarina, up to 10,000 MWh/year), energy efficiency contribution (prispevek
+# URE; an increase to 0.0012 is proposed) and market operator contribution (Borzen).
+DEFAULT_EXCISE_FEE = 0.00153
+DEFAULT_ENERGY_EFFICIENCY_FEE = 0.0008
+DEFAULT_MARKET_OPERATOR_FEE = 0.00013
+
 # Parent directory for default timestamped CLI output directories.
 DEFAULT_OUT_DIR_PARENT = "outputs"
 
@@ -434,6 +441,9 @@ class PowerFlowSimulator:
         ove_spte_fee: float = DEFAULT_OVE_SPTE_FEE,
         ove_spte_per_kwh: bool = False,
         ove_spte_kwh_fee: float = DRAFT_OVE_SPTE_KWH_FEE,
+        excise_fee: float = DEFAULT_EXCISE_FEE,
+        energy_efficiency_fee: float = DEFAULT_ENERGY_EFFICIENCY_FEE,
+        market_operator_fee: float = DEFAULT_MARKET_OPERATOR_FEE,
         peak_price: float = 0.14683,
         off_peak_price: float = 0.10664,
         enable_power_smoothing: bool = False,
@@ -465,6 +475,9 @@ class PowerFlowSimulator:
             ove_spte_per_kwh (bool): Charge OVE-SPTE per kWh imported from the grid instead,
                 as in the draft 2027 decree (not adopted; default: off)
             ove_spte_kwh_fee (float): Rate for ove_spte_per_kwh in EUR/kWh (default: 0.0037)
+            excise_fee (float): Excise duty (trošarina) per kWh from the grid in EUR/kWh
+            energy_efficiency_fee (float): Energy efficiency contribution (URE) in EUR/kWh
+            market_operator_fee (float): Market operator contribution in EUR/kWh
             peak_price (float): Peak hour electricity price in EUR/kWh (6am-10pm weekdays)
             off_peak_price (float): Off-peak hour electricity price in EUR/kWh (nights and weekends)
             heating_config (dict): Heating load configuration with keys:
@@ -521,6 +534,9 @@ class PowerFlowSimulator:
         self.ove_spte_fee = ove_spte_fee
         self.ove_spte_per_kwh = ove_spte_per_kwh
         self.ove_spte_kwh_fee = ove_spte_kwh_fee
+        self.excise_fee = excise_fee
+        self.energy_efficiency_fee = energy_efficiency_fee
+        self.market_operator_fee = market_operator_fee
 
         # Electricity pricing (EUR/kWh)
         self.peak_price = peak_price  # 6am-10pm weekdays
@@ -1133,7 +1149,7 @@ class PowerFlowSimulator:
             Returns None if simulation results not available.
 
         Calculation Methodology:
-            - Grid import cost: total_grid_import_kwh × base_price
+            - Grid import cost: total_grid_import_kwh × base_price, plus the per-kWh levies
             - Export revenue: total_grid_export_kwh × export_price
             - Net cost: grid_import_cost - export_revenue
             - Savings: baseline_cost - system_cost
@@ -1235,8 +1251,16 @@ class PowerFlowSimulator:
         # Calculate monthly power fees for solar+battery system
         annual_monthly_power_fees = self._calculate_monthly_power_fees(max_power_by_block)
 
+        # Levies on every kWh taken from the grid
+        system_levies = self.calculate_levy_costs(float(grid_import_kwh.sum()))
+        system_levy_cost = sum(system_levies.values())
+
         net_cost_battery = (
-            grid_import_cost - export_revenue + annual_ove_spte_cost + annual_monthly_power_fees
+            grid_import_cost
+            + system_levy_cost
+            - export_revenue
+            + annual_ove_spte_cost
+            + annual_monthly_power_fees
         )
         # Solar+battery breakdown: per-kWh (energy + transmission) vs per-kW (fixed) charges
         system_ove_spte_cost = annual_ove_spte_cost
@@ -1258,7 +1282,13 @@ class PowerFlowSimulator:
         # Calculate baseline monthly power fees (consumption without any generation)
         annual_monthly_power_fees = self._calculate_monthly_power_fees(max_power_by_block)
 
-        baseline_cost = baseline_grid_cost + annual_ove_spte_cost + annual_monthly_power_fees
+        baseline_levies = self.calculate_levy_costs(float(self.df["consumption_kwh"].sum()))
+        baseline_cost = (
+            baseline_grid_cost
+            + sum(baseline_levies.values())
+            + annual_ove_spte_cost
+            + annual_monthly_power_fees
+        )
 
         # Calculate savings
         savings_vs_baseline = baseline_cost - net_cost_battery
@@ -1297,7 +1327,8 @@ class PowerFlowSimulator:
             "export_fee_cost": export_fee_cost,
             "export_kwh": total_export_kwh,
             "avg_export_price": avg_export_price,
-            "variable_energy_cost": float(grid_import_cost + variable_ove_spte),
+            "variable_energy_cost": float(grid_import_cost + system_levy_cost + variable_ove_spte),
+            **system_levies,
             "power_fee_cost": float(system_power_fee_cost),
             "ove_spte_cost": float(system_ove_spte_cost),
             "fixed_cost": float(system_power_fee_cost + system_ove_spte_cost - variable_ove_spte),
@@ -1425,6 +1456,14 @@ class PowerFlowSimulator:
         if debug:
             print("Block Power (kW):", block_power)
         return block_power
+
+    def calculate_levy_costs(self, grid_import_kwh: float) -> dict[str, float]:
+        """Annual excise duty, energy efficiency and market operator cost of grid energy (EUR)."""
+        return {
+            "excise_cost": grid_import_kwh * self.excise_fee,
+            "energy_efficiency_cost": grid_import_kwh * self.energy_efficiency_fee,
+            "market_operator_cost": grid_import_kwh * self.market_operator_fee,
+        }
 
     def calculate_ove_spte_cost(
         self, max_power_by_block: dict[str, float], grid_import_kwh: float | None = None
@@ -1698,6 +1737,9 @@ def _batch_simulation_func(
     reference_solar_kw: float = DEFAULT_REFERENCE_SOLAR_KW,
     ove_spte_per_kwh: bool = False,
     ove_spte_kwh_fee: float = DRAFT_OVE_SPTE_KWH_FEE,
+    excise_fee: float = DEFAULT_EXCISE_FEE,
+    energy_efficiency_fee: float = DEFAULT_ENERGY_EFFICIENCY_FEE,
+    market_operator_fee: float = DEFAULT_MARKET_OPERATOR_FEE,
 ) -> dict[str, Any]:
     """
     Run one batch scenario with its console output suppressed.
@@ -1729,6 +1771,9 @@ def _batch_simulation_func(
                 ove_spte_fee=ove_spte_fee,
                 ove_spte_per_kwh=ove_spte_per_kwh,
                 ove_spte_kwh_fee=ove_spte_kwh_fee,
+                excise_fee=excise_fee,
+                energy_efficiency_fee=energy_efficiency_fee,
+                market_operator_fee=market_operator_fee,
                 peak_price=peak_price,
                 off_peak_price=off_peak_price,
                 enable_power_smoothing=enable_power_smoothing,
@@ -1886,6 +1931,9 @@ class MultiScenarioAnalyzer:
         ove_spte_fee: float = DEFAULT_OVE_SPTE_FEE,
         ove_spte_per_kwh: bool = False,
         ove_spte_kwh_fee: float = DRAFT_OVE_SPTE_KWH_FEE,
+        excise_fee: float = DEFAULT_EXCISE_FEE,
+        energy_efficiency_fee: float = DEFAULT_ENERGY_EFFICIENCY_FEE,
+        market_operator_fee: float = DEFAULT_MARKET_OPERATOR_FEE,
         enable_power_smoothing: bool = False,
         min_soc_reserve: float = 0.2,
         max_power_by_block: dict[int, float] = None,
@@ -1967,6 +2015,9 @@ class MultiScenarioAnalyzer:
         self.ove_spte_fee = ove_spte_fee
         self.ove_spte_per_kwh = ove_spte_per_kwh
         self.ove_spte_kwh_fee = ove_spte_kwh_fee
+        self.excise_fee = excise_fee
+        self.energy_efficiency_fee = energy_efficiency_fee
+        self.market_operator_fee = market_operator_fee
 
         # Power smoothing parameters
         self.enable_power_smoothing = enable_power_smoothing
@@ -2080,6 +2131,9 @@ class MultiScenarioAnalyzer:
             reference_solar_kw=self.reference_solar_kw,
             ove_spte_per_kwh=self.ove_spte_per_kwh,
             ove_spte_kwh_fee=self.ove_spte_kwh_fee,
+            excise_fee=self.excise_fee,
+            energy_efficiency_fee=self.energy_efficiency_fee,
+            market_operator_fee=self.market_operator_fee,
         )
 
     def _check_inputs(self) -> None:
@@ -3119,6 +3173,9 @@ class MultiScenarioAnalyzer:
                     ove_spte_fee=self.ove_spte_fee,
                     ove_spte_per_kwh=self.ove_spte_per_kwh,
                     ove_spte_kwh_fee=self.ove_spte_kwh_fee,
+                    excise_fee=self.excise_fee,
+                    energy_efficiency_fee=self.energy_efficiency_fee,
+                    market_operator_fee=self.market_operator_fee,
                     enable_power_smoothing=True,
                     max_power_block1=float(power_block_1),
                     max_power_block2=float(power_block_2),
@@ -3787,6 +3844,29 @@ def main():
         f"default: {DRAFT_OVE_SPTE_KWH_FEE})",
     )
 
+    # Levies per kWh taken from the grid
+    parser.add_argument(
+        "--excise-fee",
+        type=float,
+        default=DEFAULT_EXCISE_FEE,
+        help="Excise duty (trošarina) in EUR/kWh taken from the grid; 0 if the electricity "
+        f"prices already include it (default: {DEFAULT_EXCISE_FEE})",
+    )
+    parser.add_argument(
+        "--energy-efficiency-fee",
+        type=float,
+        default=DEFAULT_ENERGY_EFFICIENCY_FEE,
+        help="Energy efficiency contribution (prispevek URE) in EUR/kWh taken from the grid "
+        f"(default: {DEFAULT_ENERGY_EFFICIENCY_FEE})",
+    )
+    parser.add_argument(
+        "--market-operator-fee",
+        type=float,
+        default=DEFAULT_MARKET_OPERATOR_FEE,
+        help="Market operator contribution (operater trga) in EUR/kWh taken from the grid "
+        f"(default: {DEFAULT_MARKET_OPERATOR_FEE:.5f})",
+    )
+
     # Multi-scenario analysis
     parser.add_argument(
         "--batch-mode", action="store_true", help="Enable multi-scenario analysis mode"
@@ -4103,6 +4183,9 @@ def main():
             ove_spte_fee=args.ove_spte_fee,
             ove_spte_per_kwh=args.ove_spte_per_kwh,
             ove_spte_kwh_fee=args.ove_spte_kwh_fee,
+            excise_fee=args.excise_fee,
+            energy_efficiency_fee=args.energy_efficiency_fee,
+            market_operator_fee=args.market_operator_fee,
             maintenance_fee_per_kw=args.maintenance_fee_per_kw,
             battery_maintenance_fee_per_kwh=args.battery_maintenance_fee_per_kwh,
             discount_rate=args.discount_rate,
@@ -4186,6 +4269,9 @@ def main():
             ove_spte_fee=args.ove_spte_fee,
             ove_spte_per_kwh=args.ove_spte_per_kwh,
             ove_spte_kwh_fee=args.ove_spte_kwh_fee,
+            excise_fee=args.excise_fee,
+            energy_efficiency_fee=args.energy_efficiency_fee,
+            market_operator_fee=args.market_operator_fee,
             peak_price=args.peak_price,
             off_peak_price=args.off_peak_price,
             enable_power_smoothing=args.enable_power_smoothing,
@@ -4234,7 +4320,7 @@ def main():
         simulator.simulate_power_flows()
 
         # Calculate costs and savings
-        simulator.calculate_costs_and_savings(
+        costs = simulator.calculate_costs_and_savings(
             peak_price=args.peak_price,
             off_peak_price=args.off_peak_price,
             export_price=args.export_price,
@@ -4293,6 +4379,14 @@ def main():
             print(
                 f"  Annual OVE-SPTE cost: €{ove_spte_breakdown['annual_ove_spte_cost_eur']:>6.2f}"
             )
+
+        print("\nLevies on grid import:")
+        for label, rate, key in (
+            ("Excise duty", simulator.excise_fee, "excise_cost"),
+            ("Energy efficiency", simulator.energy_efficiency_fee, "energy_efficiency_cost"),
+            ("Market operator", simulator.market_operator_fee, "market_operator_cost"),
+        ):
+            print(f"  {label}: €{rate:.5f}/kWh = €{costs[key]:.2f}/year")
         written = simulator.export_results(output_dir=out_dir)
 
         print("\nSimulation complete!")

@@ -40,6 +40,9 @@ from solar_battery_simulator.price_cache import (
 )
 from solar_battery_simulator.simulator import (
     BATTERY_SUBSIDY_BASES,
+    DEFAULT_ENERGY_EFFICIENCY_FEE,
+    DEFAULT_EXCISE_FEE,
+    DEFAULT_MARKET_OPERATOR_FEE,
     DEFAULT_OVE_SPTE_FEE,
     DEFAULT_POWER_FEES,
     DEFAULT_REFERENCE_SOLAR_KW,
@@ -340,6 +343,12 @@ def _ove_spte_kwh_fee(params: dict) -> float:
     return DRAFT_OVE_SPTE_KWH_FEE if value is None else float(value)
 
 
+def _levy_fees(params: dict) -> dict[str, float]:
+    """Per-kWh levy rates; a missing or cleared input counts as its default."""
+    keys = ("excise_fee", "energy_efficiency_fee", "market_operator_fee")
+    return {k: float(DEFAULTS[k] if params.get(k) is None else params[k]) for k in keys}
+
+
 def _show_input_warnings(warnings: list[str]) -> None:
     """Toast plus a line that stays with the results, e.g. when the input was trimmed."""
     for warning in warnings:
@@ -388,6 +397,7 @@ async def run_single_simulation(params: dict, results_container, spinner):
             ove_spte_fee=params["ove_spte_fee"],
             ove_spte_per_kwh=params.get("ove_spte_per_kwh", False),
             ove_spte_kwh_fee=_ove_spte_kwh_fee(params),
+            **_levy_fees(params),
             enable_power_smoothing=params["enable_power_smoothing"],
             min_soc_reserve=params["min_soc_reserve"],
             max_power_by_block=max_power_by_block,
@@ -485,6 +495,17 @@ async def run_single_simulation(params: dict, results_container, spinner):
         # Power flow plot: whole year, zoomable, with a date window selector above it
         ui.label("Power Flow Visualization").classes("text-h6 q-mt-lg")
         _power_flow_chart(result["chart_options"])
+
+        # Levies on top of the energy price and network charges
+        ui.label("Levies").classes("text-h6 q-mt-lg")
+        with ui.row().classes("q-gutter-md q-mt-sm"):
+            for label, key in (
+                ("OVE-SPTE", "ove_spte_cost"),
+                ("Excise Duty", "excise_cost"),
+                ("Energy Efficiency", "energy_efficiency_cost"),
+                ("Market Operator", "market_operator_cost"),
+            ):
+                _metric_card(label, f"\u20ac{ca[key]:,.0f}/yr")
 
         # Transmission breakdown table
         tb = result["transmission_breakdown"]
@@ -1287,6 +1308,7 @@ async def run_batch_analysis(
             ove_spte_fee=params["ove_spte_fee"],
             ove_spte_per_kwh=params.get("ove_spte_per_kwh", False),
             ove_spte_kwh_fee=_ove_spte_kwh_fee(params),
+            **_levy_fees(params),
             enable_power_smoothing=params["enable_power_smoothing"],
             min_soc_reserve=params["min_soc_reserve"],
             max_power_by_block=max_power_by_block,
@@ -1428,8 +1450,8 @@ COMPARISON_COLUMNS: list[tuple[str, str, int]] = [
 def comparison_dataframe(results: list[dict]) -> pd.DataFrame:
     """Numeric scenario comparison, best savings first.
 
-    Variable cost = imported kWh x (energy price + transmission block rate); fixed cost =
-    monthly power fees + OVE-SPTE, both for the solar+battery system.
+    Variable cost = imported kWh x (energy price + transmission block rate + levies); fixed
+    cost = monthly power fees + OVE-SPTE, both for the solar+battery system.
     """
     rows = sorted(results, key=lambda r: r["savings_vs_baseline"], reverse=True)
     return pd.DataFrame(
@@ -1561,6 +1583,9 @@ DEFAULTS = {
     "ove_spte_fee": DEFAULT_OVE_SPTE_FEE,
     "ove_spte_per_kwh": False,
     "ove_spte_kwh_fee": DRAFT_OVE_SPTE_KWH_FEE,
+    "excise_fee": DEFAULT_EXCISE_FEE,
+    "energy_efficiency_fee": DEFAULT_ENERGY_EFFICIENCY_FEE,
+    "market_operator_fee": DEFAULT_MARKET_OPERATOR_FEE,
     "enable_power_smoothing": False,
     "min_soc_reserve": 0.2,
     "max_power_block1": 250.0,
@@ -2043,6 +2068,27 @@ def _transmission_section(inputs) -> Callable[[], None]:
         )
         per_kw.bind_visibility_from(draft, "value", value=False)
         per_kwh.bind_visibility_from(draft, "value", value=True)
+        for label, key, step, tip in (
+            (
+                "Excise duty",
+                "excise_fee",
+                0.0001,
+                "Trošarina on grid energy; set 0 if your electricity prices already include it",
+            ),
+            (
+                "Energy efficiency",
+                "energy_efficiency_fee",
+                0.0001,
+                "Prispevek za energetsko učinkovitost (URE); an increase to 0.0012 is proposed",
+            ),
+            (
+                "Market operator",
+                "market_operator_fee",
+                0.00001,
+                "Prispevek za delovanje operaterja trga",
+            ),
+        ):
+            _number(label, key, inputs, step=step, suffix="\u20ac/kWh").tooltip(tip)
     return _reload
 
 

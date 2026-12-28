@@ -60,7 +60,8 @@ hence absolute imports and the `if __name__ in {"__main__", "__mp_main__"}` guar
   (`time_blocks.py`, decided by the interval start), never from the consumption file. Block 1 has
   its own Jan–Feb / Nov–Dec power rates (`block1_jan_feb`, `block1_nov_dec`; optional tariff
   file columns). OVE-SPTE = `4 × Block1_max + 8 × Block2_max` per kW, or per imported kWh with
-  the off-by-default draft toggle (`ove_spte_per_kwh`).
+  the off-by-default draft toggle (`ove_spte_per_kwh`). Excise, energy efficiency and market
+  operator levies are per imported kWh (`calculate_levy_costs`), part of the variable cost.
   `--transmission-block*`/`--power-fee-block*` require `--tariff-group manual`.
 - **GUI**: one shared sidebar `inputs` dict for both tabs (`_only_on()` hides tab-specific
   sections); simulations run in `asyncio.to_thread`; all plots are `ui.echart` (no matplotlib in
