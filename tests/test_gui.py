@@ -43,8 +43,6 @@ class TestMakeMonthlyPowerFees:
             "block3",
             "block4",
             "block5",
-            "block1_jan_feb",
-            "block1_nov_dec",
         }
 
     def test_returns_correct_values(self):

@@ -117,16 +117,13 @@ weekends and Slovenian public holidays. A block column in the consumption file i
 
 **Power charge**: the highest simulated 15-minute power of each block (never lower than that of
 the block before it), times the rate, for the months the block occurs: blocks 1 and 2 four
-months, 3 and 4 twelve, 5 eight. Block 1 is billed at its reduced 2027 rates (January–February
-and November–December). Agreed-power billing, excess-power charges and VAT are not modelled,
-and neither is the 2027 rule that drops the 06:00–07:00 peaks of winter 2025/26 from the
-block 1 agreed power.
+months, 3 and 4 twelve, 5 eight. Each block has one rate for the whole year; the reduced
+block 1 rates of 2027 (January–February and November–December) are not modelled. Neither are
+agreed-power billing, excess-power charges, VAT and the 2027 rule that drops the 06:00–07:00
+peaks of winter 2025/26 from the block 1 agreed power.
 
-**Tariff file**: `cenikOmreznin.csv` has one row per user group and block. The two
-`januar-februar` / `november-december` columns are optional and filled for block 1 only; a file
-without them applies the block's one power rate all season. In manual mode,
-`--power-fee-block1` covers the whole high season unless `--power-fee-block1-jan-feb` /
-`--power-fee-block1-nov-dec` are given.
+**Tariff file**: `cenikOmreznin.csv` has one row per user group and block, with
+its power and energy rate. Other columns are ignored.
 
 **OVE-SPTE contribution**: charged per kW by default, as `(4 × block 1 power + 8 × block 2
 power) × --ove-spte-fee`. `--ove-spte-per-kwh` (GUI switch, off by default) instead charges

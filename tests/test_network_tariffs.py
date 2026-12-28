@@ -29,7 +29,6 @@ REPO_TARIFFS = (
     Path(__file__).parent.parent / "src" / "solar_battery_simulator" / NETWORK_TARIFF_FILE
 )
 BLOCKS = [f"block{i}" for i in range(1, 6)]
-SEASON_KEYS = ["block1_jan_feb", "block1_nov_dec"]
 
 
 def _write(path: Path, rows: list[tuple], sep: str = ";", decimal: str = ",") -> Path:
@@ -59,11 +58,7 @@ class TestLoadNetworkTariffs:
         assert g0["monthly_power_fees"] == DEFAULT_POWER_FEES
         for rates in tariffs.values():
             assert list(rates["transmission_costs"]) == BLOCKS
-            assert list(rates["monthly_power_fees"]) == BLOCKS + SEASON_KEYS
-            fees = rates["monthly_power_fees"]
-            # Transitional 70 % / 90 % of the block 1 rate in 2027
-            assert fees["block1_jan_feb"] == pytest.approx(0.7 * fees["block1"], abs=2e-5)
-            assert fees["block1_nov_dec"] == pytest.approx(0.9 * fees["block1"], abs=2e-5)
+            assert list(rates["monthly_power_fees"]) == BLOCKS
 
     def test_default_group_is_zero(self):
         assert DEFAULT_TARIFF_GROUP == "0"
@@ -94,17 +89,16 @@ class TestLoadNetworkTariffs:
         df.to_csv(path, index=False)
         assert load_network_tariffs(path)["3"]["transmission_costs"]["block5"] == 0.015
 
-    def test_old_format_has_no_season_part_rates(self, tmp_path):
-        tariffs = load_network_tariffs(_write(tmp_path / "t.csv", _group_rows(0)))
-        assert list(tariffs["0"]["monthly_power_fees"]) == BLOCKS
-
-    def test_season_part_rate_outside_block_1_raises(self, tmp_path):
-        path = tmp_path / "t.csv"
-        df = pd.DataFrame(_group_rows(0), columns=["skupina", "blok", "moč", "energija"])
-        df["moč januar-februar"] = 1.0
-        df.to_csv(path, index=False)
-        with pytest.raises(ValueError, match="block 1 only"):
-            load_network_tariffs(path)
+    def test_reduced_rate_columns_are_ignored(self, tmp_path):
+        """Files with the former januar-februar / november-december columns still load."""
+        path = _write(tmp_path / "t.csv", _group_rows(0))
+        df = pd.read_csv(path, sep=";", decimal=",")
+        for months in ("januar-februar", "november-december"):
+            df[f"Znižana tarifna postavka za moč {months} [EUR/kW/mesec]"] = [0.7, *[None] * 4]
+        df.to_csv(path, sep=";", decimal=",", index=False)
+        fees = load_network_tariffs(path)["0"]["monthly_power_fees"]
+        assert list(fees) == BLOCKS
+        assert fees["block1"] == pytest.approx(1.0)
 
     def test_missing_block_raises(self, tmp_path):
         path = _write(tmp_path / "t.csv", _group_rows(0)[:4])
@@ -132,12 +126,6 @@ class TestGuiTariffs:
         tc, pf = gui.resolve_network_tariffs(params)
         assert tc["block3"] == 0.03
         assert pf["block5"] == 5.0
-        assert pf["block1_jan_feb"] == pf["block1_nov_dec"] == 1.0
-
-    def test_resolve_manual_season_parts(self):
-        params = {f"tb{i}": 0.0 for i in range(1, 6)} | {f"pf{i}": 1.0 for i in range(1, 6)}
-        _, pf = gui.resolve_network_tariffs(params | {"pf1_jan_feb": 0.7, "pf1_nov_dec": 0.9})
-        assert (pf["block1_jan_feb"], pf["block1_nov_dec"]) == (0.7, 0.9)
 
     def test_resolve_unknown_group_raises(self):
         with pytest.raises(ValueError, match="not found"):
@@ -185,7 +173,6 @@ class TestCliTariffs:
         tc, pf = _cli_network_tariffs(self._args())
         assert tc["block1"] == pytest.approx(0.02174)
         assert pf["block1"] == pytest.approx(3.23942)
-        assert pf["block1_nov_dec"] == pytest.approx(2.91547)
 
     def test_manual(self):
         tc, pf = _cli_network_tariffs(self._args(tariff_group="manual"))
@@ -220,18 +207,6 @@ class TestManualTariffFlags:
         assert tc["block1"] == 0.5
         assert tc["block2"] == MANUAL_TRANSMISSION_DEFAULTS[1]
         assert pf["block1"] == MANUAL_POWER_FEE_DEFAULTS[0]
-        assert pf["block1_jan_feb"] == DEFAULT_POWER_FEES["block1_jan_feb"]
-        assert pf["block1_nov_dec"] == DEFAULT_POWER_FEES["block1_nov_dec"]
-
-    def test_manual_block1_flag_covers_the_whole_high_season(self):
-        args = self._args(group="manual", power_fee_block1=4.0)
-        assert _manual_tariff_flags_error(args) is None
-        _, pf = _cli_network_tariffs(args)
-        assert pf["block1_jan_feb"] == pf["block1_nov_dec"] == 4.0
-
-    def test_season_part_flag_requires_manual(self):
-        err = _manual_tariff_flags_error(self._args(power_fee_block1_jan_feb=1.0))
-        assert err is not None and "--power-fee-block1-jan-feb requires" in err
 
     def test_cli_rejects_flag_without_manual(self):
         result = subprocess.run(
@@ -259,13 +234,12 @@ class TestSavedRates:
     def test_group_rates_are_not_overwritten(self):
         inputs = self._inputs()
         gui.apply_batch_preset(inputs, {"tariff_group": "0", "tb1": 0.01282, "pf1": 3.75969})
-        assert inputs["tb1"].value == inputs["pf1"].value == inputs["pf1_nov_dec"].value == "new"
+        assert inputs["tb1"].value == inputs["pf1"].value == "new"
 
-    def test_manual_rates_restore_and_one_block1_rate_covers_the_season(self):
+    def test_manual_rates_restore(self):
         inputs = self._inputs()
         gui.apply_batch_preset(inputs, {"tariff_group": gui.TARIFF_MANUAL, "pf1": 4.0})
         assert inputs["pf1"].value == 4.0
-        assert inputs["pf1_jan_feb"].value == inputs["pf1_nov_dec"].value == 4.0
 
 
 @pytest.mark.parametrize("cls", [PowerFlowSimulator, MultiScenarioAnalyzer])

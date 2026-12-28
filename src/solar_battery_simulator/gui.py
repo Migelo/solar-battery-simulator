@@ -255,29 +255,14 @@ def make_transmission_costs(b1, b2, b3, b4, b5):
     return {"block1": b1, "block2": b2, "block3": b3, "block4": b4, "block5": b5}
 
 
-def make_monthly_power_fees(b1, b2, b3, b4, b5, jan_feb=None, nov_dec=None):
-    """Power fees by block; block 1's season-part rates default to ``b1``."""
-    return {
-        "block1": b1,
-        "block2": b2,
-        "block3": b3,
-        "block4": b4,
-        "block5": b5,
-        "block1_jan_feb": b1 if jan_feb is None else jan_feb,
-        "block1_nov_dec": b1 if nov_dec is None else nov_dec,
-    }
+def make_monthly_power_fees(b1, b2, b3, b4, b5):
+    return {"block1": b1, "block2": b2, "block3": b3, "block4": b4, "block5": b5}
 
 
-# Block 1 rates by part of the high season: (input key, tariff key, label)
-SEASON_PART_INPUTS = (
-    ("pf1_jan_feb", "block1_jan_feb", "Block 1 Jan\u2013Feb"),
-    ("pf1_nov_dec", "block1_nov_dec", "Block 1 Nov\u2013Dec"),
-)
 # Sidebar inputs that show the network tariff rates
 RATE_INPUTS = (
     *(f"tb{i}" for i in range(1, 6)),
     *(f"pf{i}" for i in range(1, 6)),
-    *(key for key, _, _ in SEASON_PART_INPUTS),
 )
 
 
@@ -317,7 +302,7 @@ def resolve_network_tariffs(params: dict) -> tuple[dict, dict]:
     """(transmission_costs, monthly_power_fees) for the selected source.
 
     A user group is read from the tariff file at run time; ``"manual"`` (or no
-    selection) uses the tb1-5 / pf1-5 / pf1_jan_feb / pf1_nov_dec inputs.
+    selection) uses the tb1-5 / pf1-5 inputs.
     """
     group = params.get("tariff_group", TARIFF_MANUAL)
     if group and group != TARIFF_MANUAL:
@@ -330,11 +315,7 @@ def resolve_network_tariffs(params: dict) -> tuple[dict, dict]:
         )
     return (
         make_transmission_costs(*(params[f"tb{i}"] for i in range(1, 6))),
-        make_monthly_power_fees(
-            *(params[f"pf{i}"] for i in range(1, 6)),
-            jan_feb=params.get("pf1_jan_feb"),
-            nov_dec=params.get("pf1_nov_dec"),
-        ),
+        make_monthly_power_fees(*(params[f"pf{i}"] for i in range(1, 6))),
     )
 
 
@@ -1578,8 +1559,6 @@ DEFAULTS = {
     "export_price_mode": EXPORT_MODE_FIXED,
     **{f"tb{i}": DEFAULT_TRANSMISSION_COSTS[f"block{i}"] for i in range(1, 6)},
     **{f"pf{i}": DEFAULT_POWER_FEES[f"block{i}"] for i in range(1, 6)},
-    "pf1_jan_feb": DEFAULT_POWER_FEES["block1_jan_feb"],
-    "pf1_nov_dec": DEFAULT_POWER_FEES["block1_nov_dec"],
     "ove_spte_fee": DEFAULT_OVE_SPTE_FEE,
     "ove_spte_per_kwh": False,
     "ove_spte_kwh_fee": DRAFT_OVE_SPTE_KWH_FEE,
@@ -1876,7 +1855,6 @@ def group_rate_inputs(rates: dict) -> dict[str, float]:
     return {
         **{f"tb{i}": rates["transmission_costs"][f"block{i}"] for i in range(1, 6)},
         **{f"pf{i}": fees[f"block{i}"] for i in range(1, 6)},
-        **{key: fees.get(tariff_key, fees["block1"]) for key, tariff_key, _ in SEASON_PART_INPUTS},
     }
 
 
@@ -1890,8 +1868,6 @@ def keep_saved_rates(preset: dict) -> tuple[dict, str | None]:
     saved = {k: preset[k] for k in RATE_INPUTS if preset.get(k) is not None}
     if group in (None, TARIFF_MANUAL) or not saved:
         return preset, None
-    if "pf1" in saved:  # saved before block 1 had season-part rates
-        saved = {key: saved["pf1"] for key, _, _ in SEASON_PART_INPUTS} | saved
     tariffs, _ = _load_tariffs()
     current = group_rate_inputs(tariffs[group]) if group in tariffs else {}
     if current and all(math.isclose(saved[k], current[k]) for k in saved):
@@ -1910,9 +1886,6 @@ def apply_batch_preset(inputs: dict, preset: dict) -> list:
     tariff file when the group is known, so manual rates stay as saved.
     """
     applied = []
-    # Settings saved before block 1 had season-part rates: its one rate covered them all
-    if "pf1" in preset:
-        preset = {key: preset["pf1"] for key, _, _ in SEASON_PART_INPUTS} | preset
     # A user group's rates come from the tariff file: saved copies may be from an older file,
     # and re-selecting the current group would not overwrite them
     if preset.get("tariff_group", TARIFF_MANUAL) != TARIFF_MANUAL:
@@ -2015,10 +1988,6 @@ def _transmission_section(inputs) -> Callable[[], None]:
         with ui.row().classes("q-gutter-sm"):
             for i in range(1, 6):
                 _number(f"Block {i}", f"pf{i}", inputs, step=0.01)
-        ui.label("Block 1 by part of the high season (\u20ac/kW/month)").classes("text-caption")
-        with ui.row().classes("q-gutter-sm"):
-            for key, _, label in SEASON_PART_INPUTS:
-                _number(label, key, inputs, step=0.01)
 
         rate_inputs = [inputs[key] for key in RATE_INPUTS]
 
